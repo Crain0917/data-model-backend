@@ -1,7 +1,5 @@
 package com.datamodel.dto;
 
-import com.datamodel.domain.RunLogEntity;
-
 import java.time.LocalDateTime;
 
 public class RunLogVO {
@@ -10,11 +8,11 @@ public class RunLogVO {
     private String level;
     private String message;
 
-    public static RunLogVO from(RunLogEntity e) {
+    public static RunLogVO of(LocalDateTime time, String level, String message) {
         RunLogVO vo = new RunLogVO();
-        vo.time = e.getCreateTime();
-        vo.level = e.getLevel();
-        vo.message = e.getMessage();
+        vo.time = time;
+        vo.level = level;
+        vo.message = message;
         return vo;
     }
 

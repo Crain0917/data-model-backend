@@ -9,7 +9,6 @@ import com.datamodel.domain.DataSourceEntity;
 import com.datamodel.domain.FlowEntity;
 import com.datamodel.domain.FlowRunEntity;
 import com.datamodel.domain.NodeRunEntity;
-import com.datamodel.domain.RunLogEntity;
 import com.datamodel.domain.SinkWatermarkEntity;
 import com.datamodel.domain.SyncLogEntity;
 import com.datamodel.domain.TableRegistryEntity;
@@ -21,7 +20,6 @@ import com.datamodel.dto.FlowVO;
 import com.datamodel.mapper.FlowMapper;
 import com.datamodel.mapper.FlowRunMapper;
 import com.datamodel.mapper.NodeRunMapper;
-import com.datamodel.mapper.RunLogMapper;
 import com.datamodel.mapper.SyncLogMapper;
 import com.datamodel.mapper.TableRegistryMapper;
 import com.datamodel.service.doris.DorisClient;
@@ -62,7 +60,7 @@ public class FlowService {
     private final FlowMapper flowMapper;
     private final FlowRunMapper flowRunMapper;
     private final NodeRunMapper nodeRunMapper;
-    private final RunLogMapper runLogMapper;
+    private final RunLogService runLogService;
     private final SyncLogMapper syncLogMapper;
     private final TableRegistryMapper tableRegistryMapper;
     private final JdbcTemplate jdbcTemplate;
@@ -76,7 +74,7 @@ public class FlowService {
     private final LlmCredentialService llmCredentialService;
 
     public FlowService(FlowMapper flowMapper, FlowRunMapper flowRunMapper,
-                       NodeRunMapper nodeRunMapper, RunLogMapper runLogMapper,
+                       NodeRunMapper nodeRunMapper, RunLogService runLogService,
                        SyncLogMapper syncLogMapper, TableRegistryMapper tableRegistryMapper,
                        JdbcTemplate jdbcTemplate, ObjectMapper objectMapper,
                        DorisClient dorisClient, DorisNameSanitizer nameSanitizer,
@@ -88,7 +86,7 @@ public class FlowService {
         this.flowMapper = flowMapper;
         this.flowRunMapper = flowRunMapper;
         this.nodeRunMapper = nodeRunMapper;
-        this.runLogMapper = runLogMapper;
+        this.runLogService = runLogService;
         this.syncLogMapper = syncLogMapper;
         this.tableRegistryMapper = tableRegistryMapper;
         this.jdbcTemplate = jdbcTemplate;
@@ -585,10 +583,9 @@ public class FlowService {
         }
         if (!runIds.isEmpty()) {
             try {
-                runLogMapper.delete(new LambdaQueryWrapper<RunLogEntity>()
-                        .in(RunLogEntity::getFlowRunId, runIds));
+                runLogService.deleteByRunIds(runIds);
             } catch (RuntimeException e) {
-                log.warn("清理 run_log 失败 flow={}：{}", flowId, e.getMessage());
+                log.warn("清理 Doris run_log 失败 flow={}：{}", flowId, e.getMessage());
             }
         }
         try {

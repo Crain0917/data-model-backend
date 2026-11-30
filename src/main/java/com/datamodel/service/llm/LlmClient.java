@@ -3,7 +3,6 @@ package com.datamodel.service.llm;
 import com.datamodel.common.BizException;
 import com.datamodel.common.ErrorCode;
 import com.datamodel.common.JsonUtils;
-import com.datamodel.config.AppProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -12,7 +11,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -29,7 +27,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * OpenAI 兼容 chat/completions 调用：SSRF 校验、超时、401/403 立即失败、
+ * OpenAI 兼容 chat/completions 调用：URL 合法性校验、超时、401/403 立即失败、
  * 429/5xx/超时按 maxRetries 指数退避。异常信息不含 Key 与 Authorization 头。
  */
 @Component
@@ -40,13 +38,8 @@ public class LlmClient {
     private static final int MAX_TIMEOUT = 300;
     private static final int SNIPPET = 300;
 
-    private final AppProperties appProperties;
     /** 单测可调小，避免真的等待 1s/2s。 */
     private long retryBaseMillis = 1000L;
-
-    public LlmClient(AppProperties appProperties) {
-        this.appProperties = appProperties;
-    }
 
     void setRetryBaseMillis(long retryBaseMillis) {
         this.retryBaseMillis = Math.max(0L, retryBaseMillis);
@@ -170,12 +163,12 @@ public class LlmClient {
         return root.toString();
     }
 
-    /** 保存/运行/预览前统一做 SSRF 校验；解析得到的内网地址默认禁止。 */
+    /** 保存/运行/预览前统一校验地址合法性：只要求 http/https 且有主机名，公网/内网均可。 */
     public void checkEndpoint(LlmConfig config) {
         checkUrl(config.chatUrl(), config.nodeId());
     }
 
-    /** 对任意 OpenAI 兼容地址做 SSRF 校验（模型列表接口复用，规则不变）。 */
+    /** 对任意 OpenAI 兼容地址做合法性校验（模型列表接口复用，规则不变）。 */
     public void checkUrl(String url, String nodeId) {
         URI uri;
         try {
@@ -190,25 +183,6 @@ public class LlmClient {
         String host = uri.getHost();
         if (host == null || host.trim().isEmpty()) {
             throw endpointError(nodeId, "大模型的 endpoint 缺少主机名");
-        }
-        AppProperties.Llm llm = appProperties.getLlm();
-        if (llm.isAllowPrivateEndpoints()) {
-            if (!hostAllowed(host, uri.getPort(), llm.getAllowedHosts())) {
-                throw endpointError(nodeId, "endpoint 主机不在 LLM_ALLOWED_HOSTS 白名单内：" + host);
-            }
-            return;
-        }
-        InetAddress[] addresses;
-        try {
-            addresses = InetAddress.getAllByName(host);
-        } catch (IOException e) {
-            throw endpointError(nodeId, "endpoint 主机无法解析：" + host);
-        }
-        for (InetAddress address : addresses) {
-            if (isPrivate(address)) {
-                throw endpointError(nodeId,
-                        "endpoint 指向内网地址，默认禁止；内网自建模型需开启 LLM_ALLOW_PRIVATE_ENDPOINTS 并配置白名单");
-            }
         }
     }
 
@@ -324,51 +298,6 @@ public class LlmClient {
         }
         data.put("reason", reason);
         return data;
-    }
-
-    private static boolean hostAllowed(String host, int port, String allowedHosts) {
-        if (allowedHosts == null || allowedHosts.trim().isEmpty()) {
-            return false;
-        }
-        String lowerHost = host.toLowerCase(Locale.ROOT);
-        String hostPort = lowerHost + ":" + port;
-        for (String entry : allowedHosts.split(",")) {
-            String allowed = entry.trim().toLowerCase(Locale.ROOT);
-            if (allowed.isEmpty()) {
-                continue;
-            }
-            if (allowed.equals(lowerHost) || allowed.equals(hostPort)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static boolean isPrivate(InetAddress address) {
-        if (address.isAnyLocalAddress() || address.isLoopbackAddress()
-                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
-                || address.isMulticastAddress()) {
-            return true;
-        }
-        byte[] raw = address.getAddress();
-        if (raw.length == 4) {
-            int first = raw[0] & 0xFF;
-            int second = raw[1] & 0xFF;
-            // 100.64.0.0/10（CGNAT）
-            if (first == 100 && second >= 64 && second <= 127) {
-                return true;
-            }
-            // 0.0.0.0/8
-            if (first == 0) {
-                return true;
-            }
-        } else if (raw.length == 16) {
-            // fc00::/7（IPv6 唯一本地地址）
-            if ((raw[0] & 0xFE) == 0xFC) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean isContextOverflow(String body) {

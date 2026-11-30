@@ -67,13 +67,27 @@ app:
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5175,http://127.0.0.1:5175}
   llm:
-    # 默认仅允许公网 https；内网自建模型需显式开启并加入 host[:port] 白名单
-    allow-private-endpoints: ${LLM_ALLOW_PRIVATE_ENDPOINTS:false}
-    allowed-hosts: ${LLM_ALLOWED_HOSTS:}
+    # 地址只校验 URL 合法性（http/https + 主机名），公网/内网均可配置
     max-input-chars: ${LLM_MAX_INPUT_CHARS:24000}
     temp-table-retain-hours: ${LLM_TEMP_TABLE_RETAIN_HOURS:24}
-    preview-max-rows: ${LLM_PREVIEW_MAX_ROWS:20}
     preview-timeout-seconds: ${LLM_PREVIEW_TIMEOUT_SECONDS:30}
+  export:
+    # 整表导出：Doris EXPORT → Silo（S3 兼容）→ manifest → 预签名下载 → 可选 CRC
+    s3:
+      endpoint: ${EXPORT_S3_ENDPOINT:http://192.168.10.13:9790}
+      access-key: ${EXPORT_S3_ACCESS_KEY:admin}
+      secret-key: ${EXPORT_S3_SECRET_KEY:Srcloud@216}
+      bucket: ${EXPORT_S3_BUCKET:datamodel}
+      region: ${EXPORT_S3_REGION:us-east-1}
+    poll-interval-ms: ${EXPORT_POLL_INTERVAL_MS:10000}
+    # Doris EXPORT 的 max_file_size 必须 >= 5MB
+    max-file-size-bytes: ${EXPORT_MAX_FILE_SIZE_BYTES:134217728}
+    presign-minutes: ${EXPORT_PRESIGN_MINUTES:60}
+    expiry-days: ${EXPORT_EXPIRY_DAYS:7}
+    # CRC 全量读取流量较大，默认限速 5MB/s；0 表示不限速
+    crc-max-bytes-per-second: ${EXPORT_CRC_MAX_BYTES_PER_SECOND:5242880}
+    crc-thread-pool-size: ${EXPORT_CRC_THREAD_POOL_SIZE:1}
+    crc-max-retries: ${EXPORT_CRC_MAX_RETRIES:3}
 
 logging:
   level:

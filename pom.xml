@@ -25,6 +25,7 @@
         <mysql-connector.version>8.0.33</mysql-connector.version>
         <dm-driver.version>8.1.3.62</dm-driver.version>
         <h2.version>2.2.224</h2.version>
+        <awssdk.version>2.29.29</awssdk.version>
     </properties>
 
     <dependencies>
@@ -67,6 +68,18 @@
             <artifactId>h2</artifactId>
             <version>${h2.version}</version>
             <scope>runtime</scope>
+        </dependency>
+
+        <!-- Silo / S3 兼容对象存储：导出分片清单、预签名下载、CRC 读取 -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+            <version>${awssdk.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>url-connection-client</artifactId>
+            <version>${awssdk.version}</version>
         </dependency>
 
         <dependency>

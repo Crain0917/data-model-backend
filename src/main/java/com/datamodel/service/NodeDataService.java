@@ -121,14 +121,12 @@ public class NodeDataService {
         return previewDoris(dagJson, flowId, dag, node, limit);
     }
 
-    /** 大模型预览：真实调用模型（≤20 行），只读、不建表、不写映射表。 */
+    /** 大模型预览：真实调用模型，取数条数 = 单次批量行数（batchRows）；只读、不建表、不写映射表。 */
     private NodeDataPreviewResponse previewLlm(JsonNode dagJson, long flowId, Dag dag,
                                                DagNode node, int limit) {
         ensureUpstreamMaterialized(flowId, dag, node);
-        int maxRows = Math.max(1, appProperties.getLlm().getPreviewMaxRows());
-        int effective = Math.min(limit, maxRows);
         LlmExecuteService.PreviewResult preview = llmExecuteService.preview(dagJson, flowId, node,
-                effective);
+                limit);
         NodeDataPreviewResponse response = new NodeDataPreviewResponse();
         response.setSource("LLM");
         List<ColumnInfo> columns = new ArrayList<>();
@@ -137,15 +135,19 @@ public class NodeDataService {
         }
         response.setColumns(columns);
         response.setRows(preview.rows());
-        response.setTruncated(preview.rows().size() >= effective);
-        String note = "-- 大模型节点：预览已真实调用模型（" + preview.rows().size()
-                + " 行，≤" + maxRows + " 行），不建表、不物化、不写库";
+        response.setTruncated(preview.rows().size() >= preview.limit());
+        String note = "-- 大模型节点：预览 " + preview.rows().size()
+                + " 行 = 单次批量行数（batchRows=" + preview.batchRows()
+                + "），批次填写数量就是预览数据条数；已真实调用模型，不建表、不物化、不写库";
         response.setSql(note);
         response.setDisplaySql(note);
         Map<String, Object> llm = new LinkedHashMap<>();
         llm.put("calledModel", true);
         llm.put("calls", preview.calls());
         llm.put("batches", preview.batches());
+        llm.put("batchRows", preview.batchRows());
+        llm.put("previewRows", preview.rows().size());
+        llm.put("hint", "批次填写数量就是预览数据条数");
         response.setLlm(llm);
         return response;
     }

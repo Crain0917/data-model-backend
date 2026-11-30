@@ -419,7 +419,8 @@ public class LlmExecuteService {
     }
 
     /**
-     * 数据预览：只读、不建表、不写 map；最多 previewMaxRows 行、不重试、独立超时。
+     * 数据预览：只读、不建表、不写 map；取数条数 = 请求 limit 与节点单次批量行数（batchRows）
+     * 的较小值，不重试、独立超时。
      */
     public PreviewResult preview(JsonNode dagJson, long flowId, DagNode node, int requestedLimit) {
         LlmConfig config = LlmConfig.parse(node);
@@ -441,8 +442,10 @@ public class LlmExecuteService {
         if (apiKey == null || apiKey.isEmpty()) {
             throw failure(config, "LLM_KEY_MISSING", "大模型节点未配置 API Key", null);
         }
-        int limit = Math.max(1, Math.min(requestedLimit,
-                Math.max(1, appProperties.getLlm().getPreviewMaxRows())));
+        // 预览条数 = 单次批量行数（batchRows）：用户填几条就预览几条，请求 limit 更大时以 batchRows 为准。
+        int batchRows = Math.max(LlmConfig.MIN_BATCH_ROWS,
+                Math.min(LlmConfig.MAX_BATCH_ROWS, config.batchRows()));
+        int limit = Math.max(1, Math.min(requestedLimit, batchRows));
         // 预览取上游全部列，保证返回 rows 与 columns 一一对应；Prompt 仍只使用输入变量。
         List<String> allColumns = new ArrayList<>(upstreamColumns.size());
         for (OutputColumn column : upstreamColumns) {
@@ -493,7 +496,7 @@ public class LlmExecuteService {
             out.add(values.getOrDefault(row.id(), config.unknownValue()));
             outRows.add(out);
         }
-        return new PreviewResult(columns, outRows, calls, batches);
+        return new PreviewResult(columns, outRows, calls, batches, limit, batchRows);
     }
 
     private BizException toBizException(LlmConfig config, LlmException e,
@@ -566,7 +569,8 @@ public class LlmExecuteService {
                                int batches, int calls) {
     }
 
+    /** limit = 本次取数上限（= min(请求 limit, batchRows)），batchRows = 节点配置的单次批量行数。 */
     public record PreviewResult(List<OutputColumn> columns, List<List<Object>> rows, int calls,
-                                int batches) {
+                                int batches, int limit, int batchRows) {
     }
 }

@@ -13,7 +13,6 @@ import com.datamodel.domain.DataSourceEntity;
 import com.datamodel.domain.FlowEntity;
 import com.datamodel.domain.FlowRunEntity;
 import com.datamodel.domain.NodeRunEntity;
-import com.datamodel.domain.RunLogEntity;
 import com.datamodel.domain.TableRegistryEntity;
 import com.datamodel.dto.FlowRunVO;
 import com.datamodel.dto.NodeLogsVO;
@@ -22,7 +21,6 @@ import com.datamodel.dto.RunLogVO;
 import com.datamodel.mapper.FlowMapper;
 import com.datamodel.mapper.FlowRunMapper;
 import com.datamodel.mapper.NodeRunMapper;
-import com.datamodel.mapper.RunLogMapper;
 import com.datamodel.service.doris.DorisClient;
 import com.datamodel.service.doris.DorisNameSanitizer;
 import com.datamodel.service.doris.DorisRegistryRepository;
@@ -69,7 +67,7 @@ public class FlowRunService {
     private final FlowMapper flowMapper;
     private final FlowRunMapper flowRunMapper;
     private final NodeRunMapper nodeRunMapper;
-    private final RunLogMapper runLogMapper;
+    private final RunLogService runLogService;
     private final DataSourceService dataSourceService;
     private final AesGcmCipher aesGcmCipher;
     private final SourceSyncService sourceSyncService;
@@ -89,7 +87,7 @@ public class FlowRunService {
                           FlowMapper flowMapper,
                           FlowRunMapper flowRunMapper,
                           NodeRunMapper nodeRunMapper,
-                          RunLogMapper runLogMapper,
+                          RunLogService runLogService,
                           DataSourceService dataSourceService,
                           AesGcmCipher aesGcmCipher,
                           SourceSyncService sourceSyncService,
@@ -106,7 +104,7 @@ public class FlowRunService {
         this.flowMapper = flowMapper;
         this.flowRunMapper = flowRunMapper;
         this.nodeRunMapper = nodeRunMapper;
-        this.runLogMapper = runLogMapper;
+        this.runLogService = runLogService;
         this.dataSourceService = dataSourceService;
         this.aesGcmCipher = aesGcmCipher;
         this.sourceSyncService = sourceSyncService;
@@ -668,25 +666,16 @@ public class FlowRunService {
         if (nr == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "该节点没有执行记录");
         }
-        List<RunLogEntity> logs = runLogMapper.selectList(new LambdaQueryWrapper<RunLogEntity>()
-                .eq(RunLogEntity::getFlowRunId, runId)
-                .eq(RunLogEntity::getNodeId, nodeId)
-                .orderByAsc(RunLogEntity::getId));
+        List<RunLogVO> logs = runLogService.list(runId, nodeId);
         NodeLogsVO vo = new NodeLogsVO();
         vo.setSqlText(nr.getSqlText());
         vo.setSqlParams(nr.getParams());
-        vo.setList(logs.stream().map(RunLogVO::from).collect(Collectors.toList()));
+        vo.setList(logs);
         return vo;
     }
 
     public void writeLog(Long runId, String nodeId, String level, String message) {
-        RunLogEntity entity = new RunLogEntity();
-        entity.setFlowRunId(runId);
-        entity.setNodeId(nodeId);
-        entity.setLevel(level);
-        entity.setMessage(safe(message));
-        entity.setCreateTime(LocalDateTime.now());
-        runLogMapper.insert(entity);
+        runLogService.write(runId, nodeId, level, safe(message));
     }
 
     private static String safe(String message) {

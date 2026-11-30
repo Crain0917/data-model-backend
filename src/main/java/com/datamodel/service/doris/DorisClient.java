@@ -460,6 +460,48 @@ public class DorisClient {
         }
     }
 
+    /**
+     * Group Commit（async_mode）Stream Load：每条日志一次请求、不指定 label，
+     * 由 Doris 按表属性 group_commit_interval_ms 合并提交；成功即可返回，数据稍后可见。
+     */
+    public StreamLoadResult streamLoadGroupCommit(String table, byte[] body,
+                                                  List<String> jsonPaths, int timeoutSeconds) {
+        requireConfigured();
+        long start = System.currentTimeMillis();
+        DorisEndpoint endpoint = platformEndpoint();
+        HttpURLConnection conn = null;
+        try {
+            String url = "http://" + endpoint.getHost() + ":" + endpoint.getHttpPort()
+                    + "/api/" + endpoint.getDatabase() + "/" + table + "/_stream_load";
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("PUT");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(Math.max(30, timeoutSeconds) * 1000);
+            conn.setRequestProperty("Authorization", "Basic " + basicAuth(endpoint));
+            conn.setRequestProperty("format", "json");
+            conn.setRequestProperty("read_json_by_line", "true");
+            conn.setRequestProperty("jsonpaths", objectMapper.writeValueAsString(jsonPaths));
+            conn.setRequestProperty("group_commit", "async_mode");
+            conn.setRequestProperty("timeout", String.valueOf(timeoutSeconds));
+            conn.setFixedLengthStreamingMode(body.length);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body);
+                out.flush();
+            }
+            int httpCode = conn.getResponseCode();
+            String response = readBody(httpCode >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            return parseResponse(httpCode, response, start);
+        } catch (IOException e) {
+            throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
+                    "Stream Load(group commit) 请求失败：" + safeMessage(e));
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
     private StreamLoadResult parseResponse(int httpCode, String response, long start) {
         long cost = System.currentTimeMillis() - start;
         try {
