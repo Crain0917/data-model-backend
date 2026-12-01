@@ -11,6 +11,8 @@ public class ExportTaskCreateRequest {
     private String nodeId;
     @NotNull(message = "format 不能为空")
     private String format;
+    /** CSV 分隔符，仅 csv / csv_with_names / csv_with_names_and_types 生效；空值默认逗号。 */
+    private String separator;
 
     public Long getFlowId() {
         return flowId;
@@ -34,5 +36,13 @@ public class ExportTaskCreateRequest {
 
     public void setFormat(String format) {
         this.format = format;
+    }
+
+    public String getSeparator() {
+        return separator;
+    }
+
+    public void setSeparator(String separator) {
+        this.separator = separator;
     }
 }

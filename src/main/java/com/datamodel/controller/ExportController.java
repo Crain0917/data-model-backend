@@ -7,6 +7,7 @@ import com.datamodel.dto.ExportEligibilityVO;
 import com.datamodel.dto.ExportTaskCreateRequest;
 import com.datamodel.dto.ExportTaskCreateResult;
 import com.datamodel.dto.ExportTaskPage;
+import com.datamodel.dto.ExportTaskSqlVO;
 import com.datamodel.dto.ExportTaskVO;
 import com.datamodel.service.export.ExportService;
 import jakarta.validation.Valid;
@@ -56,6 +57,12 @@ public class ExportController {
     @GetMapping("/tasks/{id}")
     public ApiResponse<ExportTaskVO> get(@PathVariable Long id) {
         return ApiResponse.ok(exportService.get(id));
+    }
+
+    /** 查看导出 SQL：返回提交 Doris 的 EXPORT 语句，ACCESS/SECRET 脱敏为 ******。 */
+    @GetMapping("/tasks/{id}/sql")
+    public ApiResponse<ExportTaskSqlVO> exportSql(@PathVariable Long id) {
+        return ApiResponse.ok(exportService.exportSql(id));
     }
 
     /** §4 manifest + 批量预签名 GET URL；超过 7 天返回 410 EXPORT_EXPIRED。 */

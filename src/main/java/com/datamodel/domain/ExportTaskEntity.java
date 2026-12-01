@@ -1,6 +1,7 @@
 package com.datamodel.domain;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
@@ -18,7 +19,11 @@ public class ExportTaskEntity {
     private String nodeName;
     private String tableName;
     private String format;
+    @TableField("`separator`")
+    private String separator;
+    private String exportSql;
     private String status;
+    private String progress;
     private Long exportJobId;
     private String siloPrefix;
     private String manifestPath;
@@ -89,12 +94,36 @@ public class ExportTaskEntity {
         this.format = format;
     }
 
+    public String getSeparator() {
+        return separator;
+    }
+
+    public void setSeparator(String separator) {
+        this.separator = separator;
+    }
+
+    public String getExportSql() {
+        return exportSql;
+    }
+
+    public void setExportSql(String exportSql) {
+        this.exportSql = exportSql;
+    }
+
     public String getStatus() {
         return status;
     }
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getProgress() {
+        return progress;
+    }
+
+    public void setProgress(String progress) {
+        this.progress = progress;
     }
 
     public Long getExportJobId() {

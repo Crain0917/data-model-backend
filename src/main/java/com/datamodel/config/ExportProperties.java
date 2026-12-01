@@ -86,8 +86,8 @@ public class ExportProperties {
     }
 
     public static class S3 {
-        /** S3 兼容 endpoint，例如 http://192.168.10.13。 */
-        private String endpoint = "http://192.168.10.13";
+        /** S3 兼容 endpoint（Silo 生产端口 9790），可由 EXPORT_S3_ENDPOINT 覆盖。 */
+        private String endpoint = "http://192.168.10.13:9790";
         private String accessKey;
         private String secretKey;
         private String bucket = "datamodel";

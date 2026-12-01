@@ -13,6 +13,8 @@ public class ExportTaskVO {
     private String nodeLabel;
     private String format;
     private String status;
+    /** Doris EXPORT 进度，如 "35%"；成功任务固定 "100%"，未上报时为 null。 */
+    private String progress;
     private Integer shardCount;
     private LocalDateTime createdAt;
     private LocalDateTime lastDownloadAt;
@@ -82,6 +84,14 @@ public class ExportTaskVO {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getProgress() {
+        return progress;
+    }
+
+    public void setProgress(String progress) {
+        this.progress = progress;
     }
 
     public Integer getShardCount() {

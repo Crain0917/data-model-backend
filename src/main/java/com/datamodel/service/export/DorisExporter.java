@@ -36,6 +36,9 @@ public class DorisExporter {
     public static final Set<String> SUPPORTED_FORMATS = Set.of(
             "csv", "csv_with_names", "csv_with_names_and_types", "parquet", "orc");
     private static final long MIN_MAX_FILE_SIZE = 5L * 1024 * 1024;
+    public static final String DEFAULT_SEPARATOR = ",";
+    public static final String MASKED_SECRET = "******";
+    private static final int MAX_SEPARATOR_CHARS = 8;
 
     private final DorisClient dorisClient;
     private final DorisProperties dorisProperties;
@@ -112,13 +115,52 @@ public class DorisExporter {
         return format != null && SUPPORTED_FORMATS.contains(format.trim().toLowerCase(Locale.ROOT));
     }
 
+    public static boolean isCsvFormat(String format) {
+        return format != null && format.trim().toLowerCase(Locale.ROOT).startsWith("csv");
+    }
+
+    /**
+     * 校验并归一化 CSV 分隔符：仅 csv* 生效，空值默认逗号，支持输入 \t 表示制表符。
+     * 非 CSV 格式一律返回 null（忽略用户输入）。
+     */
+    public static String normalizeSeparator(String format, String raw) {
+        if (!isCsvFormat(format)) {
+            return null;
+        }
+        if (raw == null || raw.isEmpty()) {
+            return DEFAULT_SEPARATOR;
+        }
+        String value = raw;
+        if ("\\t".equals(raw) || "\t".equals(raw)) {
+            value = "\t";
+        }
+        if (value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "分隔符不能包含换行符");
+        }
+        int length = value.codePointCount(0, value.length());
+        if (length < 1 || length > MAX_SEPARATOR_CHARS) {
+            throw new BizException(ErrorCode.PARAM_ERROR,
+                    "分隔符长度必须为 1~" + MAX_SEPARATOR_CHARS + " 个字符");
+        }
+        return value;
+    }
+
     /**
      * 启动 EXPORT 作业，返回 SHOW EXPORT 中的作业信息。
      * EXPORT 语句在部分 Doris 版本不返回结果集，因此执行后按 label 反查 JobId。
      */
     public ExportJobInfo start(String table, String prefix, String format, String label) {
+        return start(table, prefix, format, label, null);
+    }
+
+    public ExportJobInfo start(String table, String prefix, String format, String label,
+                               String separator) {
         validateTable(table);
-        String sql = buildExportSql(table, prefix, format, label);
+        return execute(buildExportSql(table, prefix, format, label, separator),
+                table, format, prefix, label);
+    }
+
+    private ExportJobInfo execute(String sql, String table, String format, String prefix, String label) {
         log.info("提交 Doris EXPORT：table={}, format={}, prefix={}, label={}",
                 table, format, prefix, label);
         try (Connection connection = dorisClient.open();
@@ -180,6 +222,24 @@ public class DorisExporter {
     }
 
     String buildExportSql(String table, String prefix, String format, String label) {
+        return buildExportSql(table, prefix, format, label, null);
+    }
+
+    public String buildExportSql(String table, String prefix, String format, String label,
+                                 String separator) {
+        return buildExportSql(table, prefix, format, label, separator, false);
+    }
+
+    /** 用于“查看导出 SQL”：ACCESS/SECRET 固定为 ******，其余保持真实值。 */
+    public String buildMaskedExportSql(String table, String prefix, String format, String label,
+                                       String separator) {
+        return buildExportSql(table, prefix, format, label, separator, true);
+    }
+
+    private String buildExportSql(String table, String prefix, String format, String label,
+                                  String separator, boolean maskSecrets) {
+        String accessKey = maskSecrets ? MASKED_SECRET : exportProperties.getS3().getAccessKey();
+        String secretKey = maskSecrets ? MASKED_SECRET : exportProperties.getS3().getSecretKey();
         StringBuilder sql = new StringBuilder();
         sql.append("EXPORT TABLE ")
                 .append(quoteIdentifier(dorisProperties.getSchema()))
@@ -193,17 +253,19 @@ public class DorisExporter {
                 .append(", ").append(sqlString("max_file_size")).append("=")
                 .append(sqlString(String.valueOf(Math.max(MIN_MAX_FILE_SIZE,
                         exportProperties.getMaxFileSizeBytes()))));
-        if (format.toLowerCase(Locale.ROOT).startsWith("csv")) {
-            sql.append(", ").append(sqlString("column_separator")).append("=").append(sqlString(","))
+        if (isCsvFormat(format)) {
+            String effective = normalizeSeparator(format, separator);
+            sql.append(", ").append(sqlString("column_separator")).append("=")
+                    .append(sqlString(effective))
                     .append(", ").append(sqlString("line_delimiter")).append("=\"\\n\"");
         }
         sql.append(") WITH S3(");
         sql.append(sqlString("AWS_ENDPOINT")).append("=")
                 .append(sqlString(exportProperties.getS3().getEndpoint()))
                 .append(", ").append(sqlString("AWS_ACCESS_KEY")).append("=")
-                .append(sqlString(exportProperties.getS3().getAccessKey()))
+                .append(sqlString(accessKey))
                 .append(", ").append(sqlString("AWS_SECRET_KEY")).append("=")
-                .append(sqlString(exportProperties.getS3().getSecretKey()))
+                .append(sqlString(secretKey))
                 .append(", ").append(sqlString("AWS_REGION")).append("=")
                 .append(sqlString(exportProperties.getS3().getRegion()))
                 .append(", ").append(sqlString("AWS_BUCKET")).append("=")
@@ -225,7 +287,8 @@ public class DorisExporter {
     private static String sqlString(String value) {
         String escaped = value == null ? "" : value
                 .replace("\\", "\\\\")
-                .replace("\"", "\\\"");
+                .replace("\"", "\\\"")
+                .replace("\t", "\\t");
         return "\"" + escaped + "\"";
     }
 

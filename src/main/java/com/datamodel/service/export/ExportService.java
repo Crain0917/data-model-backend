@@ -17,6 +17,7 @@ import com.datamodel.dto.ExportManifestFile;
 import com.datamodel.dto.ExportTaskCreateRequest;
 import com.datamodel.dto.ExportTaskCreateResult;
 import com.datamodel.dto.ExportTaskPage;
+import com.datamodel.dto.ExportTaskSqlVO;
 import com.datamodel.dto.ExportTaskVO;
 import com.datamodel.mapper.ExportTaskMapper;
 import com.datamodel.mapper.NodeRunMapper;
@@ -67,7 +68,7 @@ public class ExportService {
     public static final String CRC_SUCCESS = "CRC_SUCCESS";
     public static final String CRC_FAIL = "CRC_FAIL";
 
-    private static final DateTimeFormatter PREFIX_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss");
+    private static final DateTimeFormatter PREFIX_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
     private static final long INIT_RECOVER_SECONDS = 60L;
     private static final String MANIFEST_NAME = "manifest.json";
 
@@ -188,6 +189,7 @@ public class ExportService {
                     "不支持的导出格式：" + request.getFormat()
                             + "，可选 csv / csv_with_names / csv_with_names_and_types / parquet / orc");
         }
+        String separator = DorisExporter.normalizeSeparator(format, request.getSeparator());
         Resolution resolution = resolve(request.getFlowId(), request.getNodeId());
         if (!resolution.eligible) {
             throw new BizException(ErrorCode.EXPORT_NOT_ELIGIBLE, resolution.reason);
@@ -201,6 +203,7 @@ public class ExportService {
         entity.setNodeName(resolveNodeName(resolution));
         entity.setTableName(resolution.targetTable);
         entity.setFormat(format);
+        entity.setSeparator(separator);
         entity.setStatus(STATUS_INIT);
         entity.setShardCount(0);
         entity.setTotalSize(0L);
@@ -214,12 +217,15 @@ public class ExportService {
                 + now.format(PREFIX_TIME) + "/" + entity.getId() + "/";
         entity.setSiloPrefix(prefix);
         entity.setManifestPath(siloFullPath(prefix + MANIFEST_NAME));
+        // 持久化“查看导出 SQL”用的语句，密钥一律脱敏，执行时按存储字段重建真实语句
+        entity.setExportSql(dorisExporter.buildMaskedExportSql(entity.getTableName(), prefix,
+                format, exportLabel(entity.getId()), separator));
         exportTaskMapper.updateById(entity);
 
         submitExport(entity.getId());
-        log.info("创建整表导出任务 id={}, flow={}, node={}, table={}, format={}, prefix={}",
+        log.info("创建整表导出任务 id={}, flow={}, node={}, table={}, format={}, separator={}, prefix={}",
                 entity.getId(), entity.getFlowId(), entity.getNodeId(),
-                entity.getTableName(), format, prefix);
+                entity.getTableName(), format, separator, prefix);
         return new ExportTaskCreateResult(entity.getId(), STATUS_INIT);
     }
 
@@ -257,10 +263,15 @@ public class ExportService {
         }
         try {
             DorisExporter.ExportJobInfo info = dorisExporter.start(
-                    task.getTableName(), task.getSiloPrefix(), task.getFormat(), exportLabel(taskId));
+                    task.getTableName(), task.getSiloPrefix(), task.getFormat(),
+                    exportLabel(taskId), task.getSeparator());
+            String initialProgress = info.getProgress() == null ? null : info.getProgress().trim();
             exportTaskMapper.update(null, Wrappers.<ExportTaskEntity>lambdaUpdate()
                     .eq(ExportTaskEntity::getId, taskId)
                     .set(ExportTaskEntity::getExportJobId, info.getJobId())
+                    .set(StringUtils.hasText(initialProgress),
+                            ExportTaskEntity::getProgress,
+                            initialProgress == null ? "" : truncate(initialProgress, 32))
                     .set(ExportTaskEntity::getUpdateTime, LocalDateTime.now()));
             log.info("Doris EXPORT 已启动 task={}, jobId={}, state={}",
                     taskId, info.getJobId(), info.getState());
@@ -306,6 +317,7 @@ public class ExportService {
         if (info == null) {
             return;
         }
+        recordProgress(task, info.getProgress());
         if (info.isFinished()) {
             finalizeExport(task, info);
         } else if (info.isFailed()) {
@@ -313,6 +325,23 @@ public class ExportService {
                     ? info.getErrorMsg() : "Doris 导出作业 " + info.getState();
             markExportFailed(task.getId(), message);
         }
+    }
+
+    /** 每次轮询把 Doris 的实际进度落库；值未变化时不写库，失败时保留最后一次进度。 */
+    private void recordProgress(ExportTaskEntity task, String progress) {
+        if (!StringUtils.hasText(progress)) {
+            return;
+        }
+        String value = truncate(progress.trim(), 32);
+        if (value.equals(task.getProgress())) {
+            return;
+        }
+        ExportTaskEntity patch = new ExportTaskEntity();
+        patch.setId(task.getId());
+        patch.setProgress(value);
+        patch.setUpdateTime(LocalDateTime.now());
+        exportTaskMapper.updateById(patch);
+        task.setProgress(value);
     }
 
     /**
@@ -348,6 +377,7 @@ public class ExportService {
                 .eq(ExportTaskEntity::getId, task.getId())
                 .eq(ExportTaskEntity::getStatus, STATUS_EXPORTING)
                 .set(ExportTaskEntity::getStatus, STATUS_SUCCESS)
+                .set(ExportTaskEntity::getProgress, "100%")
                 .set(ExportTaskEntity::getShardCount, files.size())
                 .set(ExportTaskEntity::getTotalSize, totalSize)
                 .set(ExportTaskEntity::getManifestPath, siloFullPath(manifestKey))
@@ -427,6 +457,23 @@ public class ExportService {
         return toVO(requireTask(id));
     }
 
+    /** 查看任务提交给 Doris 的 EXPORT 语句；密钥固定脱敏，旧任务按存储字段重建。 */
+    public ExportTaskSqlVO exportSql(Long id) {
+        ExportTaskEntity task = requireTask(id);
+        String sql = task.getExportSql();
+        if (!StringUtils.hasText(sql)) {
+            sql = dorisExporter.buildMaskedExportSql(task.getTableName(), task.getSiloPrefix(),
+                    task.getFormat(), exportLabel(task.getId()), task.getSeparator());
+        }
+        String separator = null;
+        if (DorisExporter.isCsvFormat(task.getFormat())) {
+            // 注意：制表符是空白字符，不能用 hasText 判断，否则会误判为默认逗号
+            separator = task.getSeparator() == null || task.getSeparator().isEmpty()
+                    ? DorisExporter.DEFAULT_SEPARATOR : task.getSeparator();
+        }
+        return new ExportTaskSqlVO(task.getId(), task.getFormat(), separator, sql);
+    }
+
     /** 契约 §4：返回 manifest 与批量预签名 GET URL；调用即记录 lastDownloadAt。 */
     public ExportDownloadInfo downloadInfo(Long id) {
         ExportTaskEntity task = requireTask(id);
@@ -503,6 +550,7 @@ public class ExportService {
         vo.setNodeLabel(nodeLabel(entity.getFlowName(), entity.getNodeName(), entity.getNodeId()));
         vo.setFormat(entity.getFormat());
         vo.setStatus(entity.getStatus());
+        vo.setProgress(effectiveProgress(entity));
         vo.setShardCount(entity.getShardCount() == null ? 0 : entity.getShardCount());
         vo.setCreatedAt(entity.getCreateTime());
         vo.setLastDownloadAt(entity.getLastDownloadTime());
@@ -510,6 +558,14 @@ public class ExportService {
         vo.setExpired(isExpired(entity));
         vo.setErrorMsg(entity.getErrorMsg());
         return vo;
+    }
+
+    /** 历史成功任务未存进度时按 100% 展示；运行中返回最近一次 Doris 进度；其余为 null。 */
+    static String effectiveProgress(ExportTaskEntity task) {
+        if (StringUtils.hasText(task.getProgress())) {
+            return task.getProgress();
+        }
+        return STATUS_SUCCESS.equals(task.getStatus()) ? "100%" : null;
     }
 
     private boolean isExpired(ExportTaskEntity task) {
