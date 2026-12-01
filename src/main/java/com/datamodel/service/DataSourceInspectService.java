@@ -64,9 +64,18 @@ public class DataSourceInspectService {
     }
 
     public List<ColumnInfo> listColumns(Long id, String table) {
+        return listColumns(id, table, true);
+    }
+
+    /** 资产表刷新用：跳过 schema 缓存，强制回源读取最新字段与注释。 */
+    public List<ColumnInfo> listColumnsFresh(Long id, String table) {
+        return listColumns(id, table, false);
+    }
+
+    private List<ColumnInfo> listColumns(Long id, String table, boolean useCache) {
         String safeTable = jdbcConnector.validateTableName(table);
         DataSourceEntity entity = dataSourceService.getEntity(id);
-        List<ColumnInfo> cached = schemaCacheService.get(id, safeTable);
+        List<ColumnInfo> cached = useCache ? schemaCacheService.get(id, safeTable) : null;
         if (cached != null) {
             return normalizeColumns(entity, cached);
         }
@@ -88,7 +97,7 @@ public class DataSourceInspectService {
         for (ColumnInfo column : columns) {
             String raw = column.getSourceType() != null ? column.getSourceType() : column.getType();
             String doris = typeMappingRegistry.normalize(entity.getType(), raw).getDorisType();
-            result.add(new ColumnInfo(column.getName(), doris, raw));
+            result.add(new ColumnInfo(column.getName(), doris, raw, column.getComment()));
         }
         return result;
     }

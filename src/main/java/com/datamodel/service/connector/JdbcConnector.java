@@ -96,19 +96,28 @@ public class JdbcConnector {
         if ("DM8".equalsIgnoreCase(ds.getType())) {
             return listDmColumns(connection, ds.getDefaultDb(), safeTable);
         }
-        String sql = "MYSQL".equalsIgnoreCase(ds.getType())
-                ? "SHOW FULL COLUMNS FROM `" + safeTable + "`"
-                : "SHOW COLUMNS FROM `" + safeTable + "`";
+        String sql = "SHOW FULL COLUMNS FROM `" + safeTable + "`";
         List<ColumnInfo> columns = new ArrayList<>();
         try (Statement statement = connection.createStatement()) {
             statement.setQueryTimeout(appProperties.getDataSource().getQueryTimeoutSeconds());
             try (ResultSet rs = statement.executeQuery(sql)) {
                 while (rs.next()) {
-                    columns.add(new ColumnInfo(rs.getString(1), rs.getString(2)));
+                    columns.add(new ColumnInfo(rs.getString(1), rs.getString(2), null,
+                            columnComment(rs, "Comment")));
                 }
             }
         }
         return columns;
+    }
+
+    /** SHOW FULL COLUMNS / JDBC metadata 的注释列；空串按无注释处理。 */
+    private static String columnComment(ResultSet rs, String label) {
+        try {
+            String comment = rs.getString(label);
+            return comment == null || comment.trim().isEmpty() ? null : comment;
+        } catch (SQLException e) {
+            return null;
+        }
     }
 
     public String validateTableName(String table) {
@@ -151,7 +160,8 @@ public class JdbcConnector {
                         int size = rs.getInt("COLUMN_SIZE");
                         int digits = rs.getInt("DECIMAL_DIGITS");
                         columns.add(new ColumnInfo(rs.getString("COLUMN_NAME"),
-                                formatJdbcType(typeName, size, digits)));
+                                formatJdbcType(typeName, size, digits), null,
+                                columnComment(rs, "REMARKS")));
                     }
                 }
                 if (!columns.isEmpty()) {
@@ -251,7 +261,8 @@ public class JdbcConnector {
                 String typeName = rs.getString("TYPE_NAME");
                 int size = rs.getInt("COLUMN_SIZE");
                 int digits = rs.getInt("DECIMAL_DIGITS");
-                columns.add(new ColumnInfo(rs.getString("COLUMN_NAME"), formatDmType(typeName, size, digits)));
+                columns.add(new ColumnInfo(rs.getString("COLUMN_NAME"), formatDmType(typeName, size, digits),
+                        null, columnComment(rs, "REMARKS")));
             }
         }
         return columns;

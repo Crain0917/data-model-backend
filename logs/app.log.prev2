@@ -1,0 +1,111 @@
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+ :: Spring Boot ::               (v2.7.18)
+
+2026-11-17 12:39:35.665 INFO  [main] com.datamodel.DataModelApplication - Starting DataModelApplication v1.0.0 using Java 1.8.0_451 on 5CD236B8DS with PID 32328 (D:\work\code\data-model-muse\data-model\data-model-backend\target\data-model-backend.jar started by PC in D:\work\code\data-model-muse\data-model\data-model-backend)
+2026-11-17 12:39:35.669 INFO  [main] com.datamodel.DataModelApplication - No active profile set, falling back to 1 default profile: "default"
+2026-11-17 12:39:37.933 INFO  [main] o.s.b.w.e.tomcat.TomcatWebServer - Tomcat initialized with port(s): 8080 (http)
+2026-11-17 12:39:37.949 INFO  [main] o.a.catalina.core.StandardService - Starting service [Tomcat]
+2026-11-17 12:39:37.950 INFO  [main] o.a.catalina.core.StandardEngine - Starting Servlet engine: [Apache Tomcat/9.0.83]
+2026-11-17 12:39:38.146 INFO  [main] o.a.c.c.C.[Tomcat].[localhost].[/] - Initializing Spring embedded WebApplicationContext
+2026-11-17 12:39:38.147 INFO  [main] o.s.b.w.s.c.ServletWebServerApplicationContext - Root WebApplicationContext: initialization completed in 2408 ms
+2026-11-17 12:39:40.378 INFO  [main] o.s.b.w.e.tomcat.TomcatWebServer - Tomcat started on port(s): 8080 (http) with context path ''
+2026-11-17 12:39:40.390 INFO  [main] com.datamodel.DataModelApplication - Started DataModelApplication in 5.3 seconds (JVM running for 5.846)
+2026-11-17 12:39:40.397 INFO  [main] com.zaxxer.hikari.HikariDataSource - data-model-hikari - Starting...
+2026-11-17 12:39:40.662 INFO  [main] com.zaxxer.hikari.HikariDataSource - data-model-hikari - Start completed.
+2026-11-17 12:39:40.685 INFO  [main] c.d.s.doris.RegistryTableInitializer - 协调元数据表就绪：data_model_table_registry
+2026-11-17 12:39:40.688 INFO  [main] c.d.s.doris.RegistryTableInitializer - 协调元数据表就绪：data_model_sync_log
+2026-11-17 12:39:40.694 INFO  [main] c.d.s.doris.RegistryTableInitializer - 协调元数据表就绪：data_model_sink_watermark
+2026-11-17 12:39:50.185 INFO  [http-nio-8080-exec-1] o.a.c.c.C.[Tomcat].[localhost].[/] - Initializing Spring DispatcherServlet 'dispatcherServlet'
+2026-11-17 12:39:50.186 INFO  [http-nio-8080-exec-1] o.s.web.servlet.DispatcherServlet - Initializing Servlet 'dispatcherServlet'
+2026-11-17 12:39:50.187 INFO  [http-nio-8080-exec-1] o.s.web.servlet.DispatcherServlet - Completed initialization in 1 ms
+2026-11-17 12:43:50.955 WARN  [http-nio-8080-exec-4] o.s.web.servlet.PageNotFound - No mapping for GET /api/health
+2026-11-17 12:44:20.606 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 新建任务 id=101, name=qa_sink_ui_m38a
+2026-11-17 12:44:27.974 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=101 nodes=2
+2026-11-17 12:46:53.353 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 保存画布 flow=101 nodes=2
+2026-11-17 12:46:55.473 INFO  [http-nio-8080-exec-10] com.datamodel.service.FlowService - 保存画布 flow=101 nodes=2
+2026-11-17 12:50:01.099 INFO  [http-nio-8080-exec-2] com.datamodel.service.FlowService - 保存画布 flow=101 nodes=2
+2026-11-17 12:50:59.510 INFO  [http-nio-8080-exec-10] com.datamodel.service.FlowService - 删除任务 id=101，Doris 删除 0 张、失败 0 张
+2026-11-17 12:57:58.116 INFO  [http-nio-8080-exec-7] com.datamodel.service.FlowService - 新建任务 id=102, name=qa_calc_ui_1258
+2026-11-17 12:58:02.350 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 12:58:07.056 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_orders -> dm_src_31_qa_orders 行数=2000 重建=false
+2026-11-17 12:58:07.335 INFO  [flow-run-1] c.d.service.doris.MaterializeService - 中间表物化完成 flow=102 node=n_calc -> dm_mid_102_n_calc 行数=2000
+2026-11-17 12:58:24.637 INFO  [flow-run-2] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_orders -> dm_src_31_qa_orders 行数=2000 重建=false
+2026-11-17 12:58:25.152 INFO  [flow-run-2] c.d.service.doris.MaterializeService - 中间表物化完成 flow=102 node=n_calc -> dm_mid_102_n_calc 行数=2000
+2026-11-17 12:58:25.430 INFO  [flow-run-2] c.d.service.doris.MaterializeService - 中间表物化完成 flow=102 node=n_formula -> dm_mid_102_n_formula 行数=2000
+2026-11-17 12:59:33.545 INFO  [http-nio-8080-exec-9] com.datamodel.service.FlowService - 新建任务 id=103, name=qa_formula_ui_1300
+2026-11-17 12:59:33.733 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 保存画布 flow=103 nodes=2
+2026-11-17 12:59:34.227 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_orders -> dm_src_31_qa_orders 行数=2000 重建=false
+2026-11-17 12:59:34.443 INFO  [flow-run-1] c.d.service.doris.MaterializeService - 中间表物化完成 flow=103 node=n_formula -> dm_mid_103_n_formula 行数=2000
+2026-11-17 12:59:47.297 INFO  [http-nio-8080-exec-9] com.datamodel.service.FlowService - 保存画布 flow=103 nodes=2
+2026-11-17 12:59:47.795 INFO  [flow-run-2] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_orders -> dm_src_31_qa_orders 行数=2000 重建=false
+2026-11-17 12:59:48.059 INFO  [flow-run-2] c.d.service.doris.MaterializeService - 中间表物化完成 flow=103 node=n_formula -> dm_mid_103_n_formula 行数=2000
+2026-11-17 13:02:38.159 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:02:44.414 INFO  [http-nio-8080-exec-6] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:02:51.060 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:03:41.728 INFO  [http-nio-8080-exec-8] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:07:01.319 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=4
+2026-11-17 13:07:18.523 INFO  [http-nio-8080-exec-7] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:08:07.075 INFO  [http-nio-8080-exec-10] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:08:20.632 INFO  [http-nio-8080-exec-6] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=4
+2026-11-17 13:11:04.274 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=3
+2026-11-17 13:11:20.409 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=4
+2026-11-17 13:11:22.966 INFO  [http-nio-8080-exec-6] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=4
+2026-11-17 13:11:25.763 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=102 nodes=4
+2026-11-17 13:11:40.241 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 删除任务 id=102，Doris 删除 2 张、失败 0 张
+2026-11-17 13:11:40.552 INFO  [http-nio-8080-exec-10] com.datamodel.service.FlowService - 删除任务 id=103，Doris 删除 1 张、失败 0 张
+2026-11-17 13:14:14.094 WARN  [http-nio-8080-exec-6] o.s.web.servlet.PageNotFound - No mapping for GET /api/flows
+2026-11-17 13:20:55.946 INFO  [http-nio-8080-exec-9] c.d.service.DataSourceInspectService - 读取数据源元数据失败 id=31, type=MYSQL, errorType=OTHER, msg=Table 'testdb.qa_m38_qa_unsigned' doesn't exist
+2026-11-17 13:21:07.755 INFO  [http-nio-8080-exec-2] com.datamodel.service.FlowService - 新建任务 id=104, name=qa_m38_qa_unsigned
+2026-11-17 13:21:08.280 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 保存画布 flow=104 nodes=2
+2026-11-17 13:21:13.916 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_unsigned -> dm_src_31_qa_m38_qa_unsigned 行数=5 重建=false
+2026-11-17 13:21:14.534 INFO  [flow-run-1] com.datamodel.sink.SinkWriteService - 第 1 批 Stream Load 完成：label=sink_157_n_sink_1，目标=DORIS[doris_demo]@192.168.10.11:8040:data_model.qa_m38_qa_sink，写入 5 行，累计 5 行
+2026-11-17 13:21:37.677 INFO  [http-nio-8080-exec-2] com.datamodel.service.FlowService - 新建任务 id=105, name=qa_m38_qa_model_ui
+2026-11-17 13:21:38.267 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 保存画布 flow=105 nodes=2
+2026-11-17 13:28:16.582 INFO  [http-nio-8080-exec-8] com.datamodel.service.FlowService - 保存画布 flow=105 nodes=2
+2026-11-17 13:28:34.197 INFO  [http-nio-8080-exec-9] com.datamodel.service.FlowService - 保存画布 flow=105 nodes=2
+2026-11-17 13:30:30.877 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 保存画布 flow=105 nodes=2
+2026-11-17 13:30:31.325 INFO  [flow-run-2] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_model -> dm_src_31_qa_m38_qa_model 行数=3 重建=false
+2026-11-17 13:30:31.593 INFO  [flow-run-2] com.datamodel.sink.SinkWriteService - 第 1 批 Stream Load 完成：label=sink_158_n_sink_1，目标=DORIS[doris_demo]@192.168.10.11:8040:data_model.qa_m38_qa_uniq_ui，写入 3 行，累计 3 行
+2026-11-17 13:30:49.604 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_model -> dm_src_31_qa_m38_qa_model 行数=3 重建=false
+2026-11-17 13:30:49.805 INFO  [flow-run-1] com.datamodel.sink.SinkWriteService - 第 1 批 Stream Load 完成：label=sink_159_n_sink_1，目标=DORIS[doris_demo]@192.168.10.11:8040:data_model.qa_m38_qa_uniq_ui，写入 3 行，累计 3 行
+2026-11-17 13:30:56.165 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 新建任务 id=106, name=qa_m38_qa_dup_ui
+2026-11-17 13:30:56.453 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 保存画布 flow=106 nodes=2
+2026-11-17 13:31:10.662 INFO  [flow-run-2] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_model -> dm_src_31_qa_m38_qa_model 行数=3 重建=false
+2026-11-17 13:31:10.921 INFO  [flow-run-2] com.datamodel.sink.SinkWriteService - 第 1 批 Stream Load 完成：label=sink_160_n_sink_1，目标=DORIS[doris_demo]@192.168.10.11:8040:data_model.qa_m38_qa_dup_ui，写入 3 行，累计 3 行
+2026-11-17 13:31:11.606 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_model -> dm_src_31_qa_m38_qa_model 行数=3 重建=false
+2026-11-17 13:31:11.849 INFO  [flow-run-1] com.datamodel.sink.SinkWriteService - 第 1 批 Stream Load 完成：label=sink_161_n_sink_1，目标=DORIS[doris_demo]@192.168.10.11:8040:data_model.qa_m38_qa_dup_ui，写入 3 行，累计 3 行
+2026-11-17 13:31:29.776 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=105 nodes=2
+2026-11-17 13:31:30.173 INFO  [flow-run-2] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_model -> dm_src_31_qa_m38_qa_model 行数=3 重建=false
+2026-11-17 13:32:08.543 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 保存画布 flow=105 nodes=2
+2026-11-17 13:32:08.977 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_model -> dm_src_31_qa_m38_qa_model 行数=3 重建=false
+2026-11-17 13:32:38.484 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 新建任务 id=107, name=qa_m38_qa_calc_ui
+2026-11-17 13:32:38.816 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:32:52.094 INFO  [flow-run-2] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_calc -> dm_src_31_qa_m38_qa_calc 行数=3 重建=false
+2026-11-17 13:32:52.310 INFO  [flow-run-2] c.d.service.doris.MaterializeService - 中间表物化完成 flow=107 node=n_calc -> dm_mid_107_n_calc 行数=3
+2026-11-17 13:32:53.064 INFO  [flow-run-1] c.d.service.doris.SourceSyncService - 源表同步完成 ds=31 table=qa_m38_qa_calc -> dm_src_31_qa_m38_qa_calc 行数=3 重建=false
+2026-11-17 13:32:53.209 INFO  [flow-run-1] c.d.service.doris.MaterializeService - 中间表物化完成 flow=107 node=n_calc -> dm_mid_107_n_calc 行数=3
+2026-11-17 13:32:53.398 INFO  [flow-run-1] c.d.service.doris.MaterializeService - 中间表物化完成 flow=107 node=n_form -> dm_mid_107_n_form 行数=3
+2026-11-17 13:33:07.442 INFO  [http-nio-8080-exec-8] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:07.481 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:07.526 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:07.571 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:07.629 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:07.663 INFO  [http-nio-8080-exec-8] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:15.815 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:33:53.617 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:34:06.527 INFO  [http-nio-8080-exec-2] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:34:23.777 INFO  [http-nio-8080-exec-8] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:34:40.705 INFO  [http-nio-8080-exec-10] com.datamodel.service.FlowService - 保存画布 flow=107 nodes=3
+2026-11-17 13:35:00.796 INFO  [http-nio-8080-exec-3] com.datamodel.service.FlowService - 删除任务 id=107，Doris 删除 3 张、失败 0 张
+2026-11-17 13:35:01.364 INFO  [http-nio-8080-exec-1] com.datamodel.service.FlowService - 删除任务 id=106，Doris 删除 0 张、失败 0 张
+2026-11-17 13:35:01.924 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 删除任务 id=105，Doris 删除 1 张、失败 0 张
+2026-11-17 13:35:02.436 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 删除任务 id=104，Doris 删除 1 张、失败 0 张
+2026-11-17 13:35:30.264 INFO  [http-nio-8080-exec-4] com.datamodel.service.FlowService - 新建任务 id=108, name=qa_m38_qa_nokey
+2026-11-17 13:35:30.580 INFO  [http-nio-8080-exec-5] com.datamodel.service.FlowService - 保存画布 flow=108 nodes=2
+2026-11-17 13:35:31.631 INFO  [http-nio-8080-exec-10] com.datamodel.service.FlowService - 删除任务 id=108，Doris 删除 0 张、失败 0 张

@@ -7,6 +7,7 @@ public class ColumnInfo {
     private String name;
     private String type;
     private String sourceType;
+    private String comment;
 
     public ColumnInfo() {
     }
@@ -20,6 +21,13 @@ public class ColumnInfo {
         this.name = name;
         this.type = type;
         this.sourceType = sourceType;
+    }
+
+    public ColumnInfo(String name, String type, String sourceType, String comment) {
+        this.name = name;
+        this.type = type;
+        this.sourceType = sourceType;
+        this.comment = comment;
     }
 
     public String getName() {
@@ -45,5 +53,14 @@ public class ColumnInfo {
 
     public void setSourceType(String sourceType) {
         this.sourceType = sourceType;
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getComment() {
+        return comment;
+    }
+
+    public void setComment(String comment) {
+        this.comment = comment;
     }
 }

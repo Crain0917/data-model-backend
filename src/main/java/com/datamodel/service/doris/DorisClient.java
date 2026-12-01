@@ -229,6 +229,13 @@ public class DorisClient {
         }
     }
 
+    /** 指定库（同一 Doris 集群）下是否存在表，用于同集群源表直查的导出校验。 */
+    public boolean tableExistsIn(String database, String table) {
+        DorisEndpoint endpoint = new DorisEndpoint("check", props.getHost(), props.getQueryPort(),
+                props.getHttpPort(), props.getUser(), props.getPassword(), database);
+        return tableExists(endpoint, table);
+    }
+
     /** 与 tableExists 相同，但 Doris 不可达时抛出异常，供删除任务显式回报失败。 */
     public boolean tableExistsStrict(String table) {
         return tableExistsStrict(platformEndpoint(), table);

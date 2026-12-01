@@ -32,19 +32,22 @@ public class NodeSqlService {
     private final DorisNameSanitizer nameSanitizer;
     private final SourceTableNameService sourceTableNameService;
     private final DorisProperties dorisProperties;
+    private final DataSourceService dataSourceService;
 
     public NodeSqlService(FlowService flowService,
                           SqlBuilderFactory sqlBuilderFactory,
                           DorisClient dorisClient,
                           DorisNameSanitizer nameSanitizer,
                           SourceTableNameService sourceTableNameService,
-                          DorisProperties dorisProperties) {
+                          DorisProperties dorisProperties,
+                          DataSourceService dataSourceService) {
         this.flowService = flowService;
         this.sqlBuilderFactory = sqlBuilderFactory;
         this.dorisClient = dorisClient;
         this.nameSanitizer = nameSanitizer;
         this.sourceTableNameService = sourceTableNameService;
         this.dorisProperties = dorisProperties;
+        this.dataSourceService = dataSourceService;
     }
 
     public SqlPreviewResponse preview(Long flowId, String nodeId, SqlPreviewRequest request) {
@@ -140,6 +143,10 @@ public class NodeSqlService {
                 if ("source".equals(node.type())) {
                     Long dsId = node.longValue("dataSourceId");
                     String table = node.text("tableName", null);
+                    if (dsId != null && dataSourceService.isSameDorisCluster(dsId)) {
+                        // 同一集群直接查源库，不需要副本表。
+                        continue;
+                    }
                     if (dsId != null && table != null && !table.trim().isEmpty()
                             && !dorisClient.tableExists(
                             sourceTableNameService.resolve(flowId, dsId, table.trim()))) {

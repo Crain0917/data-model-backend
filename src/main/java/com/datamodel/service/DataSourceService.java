@@ -7,6 +7,7 @@ import com.datamodel.common.BizException;
 import com.datamodel.common.ErrorCode;
 import com.datamodel.common.PageResult;
 import com.datamodel.common.crypto.AesGcmCipher;
+import com.datamodel.config.DorisProperties;
 import com.datamodel.domain.DataSourceEntity;
 import com.datamodel.dto.DataSourceQuery;
 import com.datamodel.dto.DataSourceRequest;
@@ -34,15 +35,18 @@ public class DataSourceService {
     private final AesGcmCipher aesGcmCipher;
     private final SchemaCacheService schemaCacheService;
     private final JdbcUrlBuilder jdbcUrlBuilder;
+    private final DorisProperties dorisProperties;
 
     public DataSourceService(DataSourceMapper dataSourceMapper,
                              AesGcmCipher aesGcmCipher,
                              SchemaCacheService schemaCacheService,
-                             JdbcUrlBuilder jdbcUrlBuilder) {
+                             JdbcUrlBuilder jdbcUrlBuilder,
+                             DorisProperties dorisProperties) {
         this.dataSourceMapper = dataSourceMapper;
         this.aesGcmCipher = aesGcmCipher;
         this.schemaCacheService = schemaCacheService;
         this.jdbcUrlBuilder = jdbcUrlBuilder;
+        this.dorisProperties = dorisProperties;
     }
 
     public PageResult<DataSourceVO> list(DataSourceQuery query) {
@@ -60,9 +64,40 @@ public class DataSourceService {
 
         Page<DataSourceEntity> result = dataSourceMapper.selectPage(new Page<>(page, size), wrapper);
         List<DataSourceVO> list = result.getRecords().stream()
-                .map(DataSourceVO::from)
+                .map(this::toVO)
                 .collect(Collectors.toList());
         return PageResult.of(list, result.getTotal());
+    }
+
+    public DataSourceVO toVO(DataSourceEntity entity) {
+        DataSourceVO vo = DataSourceVO.from(entity);
+        vo.setSameDorisCluster(isSameDorisCluster(entity));
+        return vo;
+    }
+
+    /**
+     * 数据源与平台 Doris 计算引擎是否同一集群：
+     * 类型为 DORIS 且 host（去空格、忽略大小写）与 queryPort 一致。库名、账号不同不影响。
+     */
+    public boolean isSameDorisCluster(DataSourceEntity ds) {
+        if (ds == null || !StringUtils.hasText(ds.getType())
+                || !"DORIS".equalsIgnoreCase(ds.getType().trim())
+                || !StringUtils.hasText(ds.getHost()) || ds.getPort() == null) {
+            return false;
+        }
+        return ds.getHost().trim().equalsIgnoreCase(dorisProperties.getHost().trim())
+                && ds.getPort() == dorisProperties.getQueryPort();
+    }
+
+    public boolean isSameDorisCluster(Long dataSourceId) {
+        if (dataSourceId == null) {
+            return false;
+        }
+        try {
+            return isSameDorisCluster(getEntity(dataSourceId));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     @Transactional

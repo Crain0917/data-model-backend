@@ -164,6 +164,17 @@ public class FlowRunService {
             if (dsId == null || srcTable == null || srcTable.trim().isEmpty()) {
                 throw sourceCopyMissing(node.id(), label);
             }
+            DataSourceEntity ds;
+            try {
+                ds = dataSourceService.getEntity(dsId);
+            } catch (BizException e) {
+                throw sourceCopyMissing(node.id(), label);
+            }
+            if (dataSourceService.isSameDorisCluster(ds)) {
+                // 同一 Doris 集群无需副本，直接引用源库表。
+                tables.put(node.id(), directReference(ds, srcTable));
+                continue;
+            }
             TableRegistryEntity registry = registryRepository.findSrc(flowId, dsId, srcTable.trim());
             if (registry == null || registry.getDorisTable() == null
                     || registry.getDorisTable().trim().isEmpty()
@@ -176,6 +187,13 @@ public class FlowRunService {
             tables.put(node.id(), registry.getDorisTable());
         }
         return tables;
+    }
+
+    /** 同一 Doris 集群内的源表直查引用：默认库.表名。 */
+    private static String directReference(DataSourceEntity ds, String table) {
+        String safeTable = table.trim();
+        String db = ds.getDefaultDb();
+        return db == null || db.trim().isEmpty() ? safeTable : db.trim() + "." + safeTable;
     }
 
     private static BizException sourceCopyMissing(String nodeId, String table) {
@@ -380,13 +398,17 @@ public class FlowRunService {
         nr.setTargetTable(targetTable);
         nr.setRowCount(0L);
         nr.setCostMs(0L);
-        nr.setSqlText("复用已同步源表 " + targetTable + "（中间任务不重新同步）");
+        boolean direct = targetTable != null && targetTable.contains(".");
+        nr.setSqlText(direct
+                ? "同一 Doris 集群，直接查询 " + targetTable + "（中间任务不重新同步）"
+                : "复用已同步源表 " + targetTable + "（中间任务不重新同步）");
         nr.setStartTime(now);
         nr.setEndTime(now);
         nr.setCreateTime(now);
         nodeRunMapper.insert(nr);
-        writeLog(run.getId(), node.id(), "INFO",
-                "中间任务：跳过源表同步，复用已同步副本表 " + targetTable);
+        writeLog(run.getId(), node.id(), "INFO", direct
+                ? "中间任务：当前表已存在于 Doris 计算引擎，无需重新同步，直接查询 " + targetTable
+                : "中间任务：跳过源表同步，复用已同步副本表 " + targetTable);
     }
 
     private void runSource(FlowRunEntity run, DagNode node, NodeRunEntity nr) {
@@ -407,6 +429,15 @@ public class FlowRunService {
                 throw new BizException(ErrorCode.DRIVER_ERROR, "数据源不存在：" + dsId);
             }
             throw e;
+        }
+        if (dataSourceService.isSameDorisCluster(ds)) {
+            String reference = directReference(ds, tableName);
+            nr.setTargetTable(reference);
+            nr.setRowCount(0L);
+            nr.setSqlText("同一 Doris 集群，直接查询 " + reference + "，无需同步");
+            writeLog(run.getId(), node.id(), "INFO",
+                    "当前表已存在于 Doris 计算引擎，无需重新同步：" + reference);
+            return;
         }
         String password = aesGcmCipher.decrypt(ds.getPasswordEnc());
         List<String> columns = node.selectedFieldNames();

@@ -163,12 +163,22 @@ public class ExportService {
             result.reason = "运行结果缺少目标表";
             return result;
         }
-        if (!dorisClient.tableExists(result.targetTable)) {
+        if (!exportTableExists(result.targetTable)) {
             result.reason = "Doris 目标表不存在：" + result.targetTable;
             return result;
         }
         result.eligible = true;
         return result;
+    }
+
+    /** 普通中间表在平台库；同集群源表直查的目标写的是「库.表」，需到对应库检查。 */
+    private boolean exportTableExists(String targetTable) {
+        int dot = targetTable.lastIndexOf('.');
+        if (dot > 0 && dot < targetTable.length() - 1) {
+            return dorisClient.tableExistsIn(targetTable.substring(0, dot),
+                    targetTable.substring(dot + 1));
+        }
+        return dorisClient.tableExists(targetTable);
     }
 
     private NodeRunEntity latestNodeRun(Long flowId, String nodeId) {

@@ -93,6 +93,7 @@ public class LlmExecuteService {
             throw failure(config, "LLM_UPSTREAM_MISSING",
                     "大模型节点的上游未物化或字段不可用，请先执行上游节点", null);
         }
+        requireMaterializedUpstream(config, upstreamTable);
         config.validate(upstreamColumns);
         llmClient.checkEndpoint(config);
 
@@ -436,6 +437,7 @@ public class LlmExecuteService {
             throw failure(config, "LLM_UPSTREAM_MISSING",
                     "大模型节点的上游未物化或字段不可用，请先执行上游节点", null);
         }
+        requireMaterializedUpstream(config, upstreamTable);
         config.validate(upstreamColumns);
         llmClient.checkEndpoint(config);
         String apiKey = credentialService.plainKey(flowId, node.id());
@@ -512,6 +514,15 @@ public class LlmExecuteService {
         String range = batch == null ? "" : "（批次 dm_vid " + batch.minId() + "–"
                 + batch.maxId() + "）";
         return new BizException(ErrorCode.LLM_ERROR, e.getMessage() + range, data);
+    }
+
+    /** 大模型分批读取依赖 __dm_rowid，同集群源表直查的临时子查询没有物化表，暂不支持直接作为上游。 */
+    private void requireMaterializedUpstream(LlmConfig config, String upstreamTable) {
+        if (upstreamTable.startsWith("(")) {
+            throw failure(config, "LLM_UPSTREAM_NOT_MATERIALIZED",
+                    "大模型节点暂不支持直接读取同一 Doris 集群的源表，请在源表后添加一个处理节点再运行",
+                    null);
+        }
     }
 
     private BizException failure(LlmConfig config, String reason, String message,

@@ -1,0 +1,26 @@
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+ :: Spring Boot ::               (v2.7.18)
+
+2026-11-17 12:38:16.200 INFO  [main] com.datamodel.DataModelApplication - Starting DataModelApplication v1.0.0 using Java 1.8.0_451 on 5CD236B8DS with PID 13996 (D:\work\code\data-model-muse\data-model\data-model-backend\target\data-model-backend.jar started by PC in D:\work\code\data-model-muse\data-model\data-model-backend)
+2026-11-17 12:38:16.205 INFO  [main] com.datamodel.DataModelApplication - No active profile set, falling back to 1 default profile: "default"
+2026-11-17 12:38:19.508 INFO  [main] o.s.b.w.e.tomcat.TomcatWebServer - Tomcat initialized with port(s): 8080 (http)
+2026-11-17 12:38:19.525 INFO  [main] o.a.catalina.core.StandardService - Starting service [Tomcat]
+2026-11-17 12:38:19.525 INFO  [main] o.a.catalina.core.StandardEngine - Starting Servlet engine: [Apache Tomcat/9.0.83]
+2026-11-17 12:38:19.724 INFO  [main] o.a.c.c.C.[Tomcat].[localhost].[/] - Initializing Spring embedded WebApplicationContext
+2026-11-17 12:38:19.725 INFO  [main] o.s.b.w.s.c.ServletWebServerApplicationContext - Root WebApplicationContext: initialization completed in 3439 ms
+2026-11-17 12:38:22.133 INFO  [main] o.s.b.w.e.tomcat.TomcatWebServer - Tomcat started on port(s): 8080 (http) with context path ''
+2026-11-17 12:38:22.146 INFO  [main] com.datamodel.DataModelApplication - Started DataModelApplication in 6.475 seconds (JVM running for 7.011)
+2026-11-17 12:38:22.157 INFO  [main] com.zaxxer.hikari.HikariDataSource - data-model-hikari - Starting...
+2026-11-17 12:38:22.420 INFO  [main] com.zaxxer.hikari.HikariDataSource - data-model-hikari - Start completed.
+2026-11-17 12:38:22.443 INFO  [main] c.d.s.doris.RegistryTableInitializer - 协调元数据表就绪：data_model_table_registry
+2026-11-17 12:38:22.448 INFO  [main] c.d.s.doris.RegistryTableInitializer - 协调元数据表就绪：data_model_sync_log
+2026-11-17 12:38:22.452 INFO  [main] c.d.s.doris.RegistryTableInitializer - 协调元数据表就绪：data_model_sink_watermark
+2026-11-17 12:39:05.157 INFO  [http-nio-8080-exec-2] o.a.c.c.C.[Tomcat].[localhost].[/] - Initializing Spring DispatcherServlet 'dispatcherServlet'
+2026-11-17 12:39:05.157 INFO  [http-nio-8080-exec-2] o.s.web.servlet.DispatcherServlet - Initializing Servlet 'dispatcherServlet'
+2026-11-17 12:39:05.163 INFO  [http-nio-8080-exec-2] o.s.web.servlet.DispatcherServlet - Completed initialization in 5 ms

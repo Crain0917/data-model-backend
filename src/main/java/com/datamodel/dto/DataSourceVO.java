@@ -21,6 +21,7 @@ public class DataSourceVO {
     private String extraParams;
     private Integer httpPort;
     private boolean httpPortConfigured;
+    private boolean sameDorisCluster;
     private String remark;
     private String lastTestStatus;
     private LocalDateTime lastTestTime;
@@ -114,6 +115,14 @@ public class DataSourceVO {
 
     public boolean isHttpPortConfigured() {
         return httpPortConfigured;
+    }
+
+    public boolean isSameDorisCluster() {
+        return sameDorisCluster;
+    }
+
+    public void setSameDorisCluster(boolean sameDorisCluster) {
+        this.sameDorisCluster = sameDorisCluster;
     }
 
     public String getRemark() {

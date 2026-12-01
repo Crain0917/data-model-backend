@@ -1,0 +1,51 @@
+2026-11-17 02:48:11.008  WARN 21612 --- [http-nio-8080-exec-8] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 02:48:11.009  WARN 21612 --- [http-nio-8080-exec-5] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-10] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-7] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-1] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-4] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-6] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-5] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-3] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:47.545  WARN 21612 --- [http-nio-8080-exec-8] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.836  WARN 21612 --- [http-nio-8080-exec-8] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.837  WARN 21612 --- [http-nio-8080-exec-4] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:52.840  WARN 21612 --- [http-nio-8080-exec-10] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:52.841  WARN 21612 --- [http-nio-8080-exec-1] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.844  WARN 21612 --- [http-nio-8080-exec-3] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.845  WARN 21612 --- [http-nio-8080-exec-9] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:52.846  WARN 21612 --- [http-nio-8080-exec-5] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.847  WARN 21612 --- [http-nio-8080-exec-7] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:52.847  WARN 21612 --- [http-nio-8080-exec-2] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.849  WARN 21612 --- [http-nio-8080-exec-6] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 04:00:52.850  WARN 21612 --- [http-nio-8080-exec-4] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 04:00:52.850  WARN 21612 --- [http-nio-8080-exec-8] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 05:50:45.456  WARN 21612 --- [http-nio-8080-exec-3] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 05:50:45.456  WARN 21612 --- [http-nio-8080-exec-9] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 08:41:21.598  INFO 21612 --- [http-nio-8080-exec-2] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:41:25.838  INFO 21612 --- [http-nio-8080-exec-6] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:41:34.364  INFO 21612 --- [http-nio-8080-exec-1] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:41:44.263  INFO 21612 --- [http-nio-8080-exec-3] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:41:52.893  INFO 21612 --- [http-nio-8080-exec-2] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:42:09.846  INFO 21612 --- [http-nio-8080-exec-6] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:42:14.588  INFO 21612 --- [http-nio-8080-exec-7] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:42:18.510  INFO 21612 --- [http-nio-8080-exec-3] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:42:29.971  INFO 21612 --- [http-nio-8080-exec-5] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:42:37.909  INFO 21612 --- [http-nio-8080-exec-4] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:42:41.436  INFO 21612 --- [http-nio-8080-exec-8] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=5
+2026-11-17 08:44:14.042  INFO 21612 --- [http-nio-8080-exec-1] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=4
+2026-11-17 08:44:22.254  INFO 21612 --- [http-nio-8080-exec-2] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=4
+2026-11-17 08:49:20.884  INFO 21612 --- [http-nio-8080-exec-6] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=4
+2026-11-17 08:50:03.518  INFO 21612 --- [http-nio-8080-exec-1] com.datamodel.service.DataSourceService  : 更新数据源 id=1, connectionChanged=true
+2026-11-17 08:50:45.717  WARN 21612 --- [http-nio-8080-exec-7] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 08:50:45.717  WARN 21612 --- [http-nio-8080-exec-2] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models
+2026-11-17 08:52:24.988  INFO 21612 --- [http-nio-8080-exec-8] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=4
+2026-11-17 08:52:26.303  INFO 21612 --- [flow-run-1] c.d.service.doris.SourceSyncService      : 源表同步完成 ds=31 table=qa_orders -> dm_src_31_qa_orders 行数=2000 重建=false
+2026-11-17 08:52:27.057  INFO 21612 --- [flow-run-1] c.d.service.doris.SourceSyncService      : 源表同步完成 ds=31 table=qa_customers -> dm_src_31_qa_customers 行数=200 重建=false
+2026-11-17 08:52:27.545  INFO 21612 --- [flow-run-1] c.d.service.doris.MaterializeService     : 中间表物化完成 flow=68 node=node_join_mwj1ys9bsrb -> dm_mid_68_node_join_mwj1ys9bsrb 行数=1600
+2026-11-17 08:53:04.846  INFO 21612 --- [http-nio-8080-exec-2] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=4
+2026-11-17 08:53:26.871  INFO 21612 --- [http-nio-8080-exec-8] com.datamodel.service.FlowService        : 保存画布 flow=68 nodes=4
+2026-11-17 10:59:09.478  WARN 21612 --- [data-model-hikari housekeeper] com.zaxxer.hikari.pool.PoolBase          : data-model-hikari - Failed to validate connection com.mysql.cj.jdbc.ConnectionImpl@676f4b88 (No operations allowed after connection closed.). Possibly consider using a shorter maxLifetime value.
+2026-11-17 10:59:35.824  WARN 21612 --- [data-model-hikari housekeeper] com.zaxxer.hikari.pool.PoolBase          : data-model-hikari - Failed to validate connection com.mysql.cj.jdbc.ConnectionImpl@3d7b0b93 (No operations allowed after connection closed.). Possibly consider using a shorter maxLifetime value.
+2026-11-17 11:50:45.906  WARN 21612 --- [http-nio-8080-exec-1] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models/status
+2026-11-17 11:50:45.906  WARN 21612 --- [http-nio-8080-exec-10] o.s.web.servlet.PageNotFound             : No mapping for GET /v1/models

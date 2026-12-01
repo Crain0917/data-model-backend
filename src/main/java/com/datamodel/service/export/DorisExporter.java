@@ -242,9 +242,7 @@ public class DorisExporter {
         String secretKey = maskSecrets ? MASKED_SECRET : exportProperties.getS3().getSecretKey();
         StringBuilder sql = new StringBuilder();
         sql.append("EXPORT TABLE ")
-                .append(quoteIdentifier(dorisProperties.getSchema()))
-                .append(".")
-                .append(quoteIdentifier(table))
+                .append(qualifiedTable(table))
                 .append(" TO ")
                 .append(sqlString("s3://" + exportProperties.getS3().getBucket() + "/" + prefix))
                 .append(" PROPERTIES(");
@@ -274,10 +272,27 @@ public class DorisExporter {
         return sql.toString();
     }
 
+    /** 支持「库.表」（同集群源表直查）与平台库内表名。 */
     private static void validateTable(String table) {
-        if (table == null || !TABLE_NAME.matcher(table).matches()) {
+        if (table == null) {
             throw new BizException(ErrorCode.PARAM_ERROR, "目标表名不合法：" + table);
         }
+        int dot = table.lastIndexOf('.');
+        String db = dot > 0 ? table.substring(0, dot) : null;
+        String name = dot > 0 ? table.substring(dot + 1) : table;
+        if (!TABLE_NAME.matcher(name).matches()
+                || (db != null && !TABLE_NAME.matcher(db).matches())) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "目标表名不合法：" + table);
+        }
+    }
+
+    private String qualifiedTable(String table) {
+        int dot = table.lastIndexOf('.');
+        if (dot > 0 && dot < table.length() - 1) {
+            return quoteIdentifier(table.substring(0, dot)) + "."
+                    + quoteIdentifier(table.substring(dot + 1));
+        }
+        return quoteIdentifier(dorisProperties.getSchema()) + "." + quoteIdentifier(table);
     }
 
     private static String quoteIdentifier(String identifier) {

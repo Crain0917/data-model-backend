@@ -310,6 +310,10 @@ public class NodeDataService {
                 if (dsId == null || name == null || name.trim().isEmpty()) {
                     continue;
                 }
+                if (dataSourceService.isSameDorisCluster(dsId)) {
+                    // 同一集群直接查源库，不需要副本表。
+                    continue;
+                }
                 table = sourceTableNameService.resolve(flowId, dsId, name.trim());
             } else if ("sink".equals(ancestor.type())) {
                 continue;

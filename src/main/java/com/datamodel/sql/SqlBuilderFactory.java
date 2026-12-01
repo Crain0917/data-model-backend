@@ -152,6 +152,13 @@ public class SqlBuilderFactory {
 
     private SqlBuildResult buildSource(DagNode node, Dag dag, long flowId, Set<String> missing) {
         SqlBuildResult r = new SqlBuildResult();
+        DirectSource direct = directSource(node);
+        if (direct != null) {
+            String sql = "-- 同一 Doris 集群，直接查询 " + direct.label + "，无需同步\n" + direct.select;
+            r.setSql(sql);
+            r.setDisplaySql(sql);
+            return r;
+        }
         String table = sourceTable(node, flowId);
         String sql = table == null
                 ? "-- 数据源副本表未配置：请选择数据源与表"
@@ -159,6 +166,66 @@ public class SqlBuilderFactory {
         r.setSql(sql);
         r.setDisplaySql(sql);
         return r;
+    }
+
+    /**
+     * 同一 Doris 集群的源表不需要同步副本，直接生成带字段与过滤条件的子查询；
+     * 其他情况（非 Doris、跨集群、无默认库）返回 null，走原有副本表逻辑。
+     */
+    private DirectSource directSource(DagNode node) {
+        if (dataSourceService == null) {
+            return null;
+        }
+        Long dsId = node.longValue("dataSourceId");
+        String table = node.text("tableName", null);
+        if (dsId == null || table == null || table.trim().isEmpty()) {
+            return null;
+        }
+        if (!dataSourceService.isSameDorisCluster(dsId)) {
+            return null;
+        }
+        DataSourceEntity ds;
+        try {
+            ds = dataSourceService.getEntity(dsId);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (ds == null || ds.getDefaultDb() == null || ds.getDefaultDb().trim().isEmpty()) {
+            return null;
+        }
+        String db = ds.getDefaultDb().trim();
+        String sourceTable = table.trim();
+        Identifiers.QuoteStyle q = Identifiers.QuoteStyle.BACKTICK;
+        StringBuilder select = new StringBuilder("SELECT ");
+        List<String> fields = node.selectedFieldNames();
+        if (fields.isEmpty()) {
+            select.append('*');
+        } else {
+            for (int i = 0; i < fields.size(); i++) {
+                if (i > 0) {
+                    select.append(", ");
+                }
+                select.append(Identifiers.quote(Identifiers.requireField(fields.get(i)), q));
+            }
+        }
+        select.append(" FROM ").append(Identifiers.quote(db, q))
+                .append('.').append(Identifiers.quote(sourceTable, q));
+        ConditionCompiler.Compiled where = ConditionCompiler.compileSource(
+                node.sourceFilters(), null, q, false);
+        if (!where.getExpr().isEmpty()) {
+            select.append(" WHERE ").append(where.getExpr());
+        }
+        return new DirectSource(db + "." + sourceTable, select.toString());
+    }
+
+    private static final class DirectSource {
+        final String label;
+        final String select;
+
+        DirectSource(String label, String select) {
+            this.label = label;
+            this.select = select;
+        }
     }
 
     private SqlBuildResult buildSink(DagNode node) {
@@ -4292,6 +4359,11 @@ public class SqlBuilderFactory {
         String table = node.text("tableName", null);
         if (dsId == null || table == null || table.trim().isEmpty()) {
             return null;
+        }
+        DirectSource direct = directSource(node);
+        if (direct != null) {
+            // Doris 不接受派生表后再接第二个别名（...) alias AS other）；别名由下游 FROM 统一追加。
+            return "(\n" + direct.select + "\n)";
         }
         if (sourceTableNameService != null) {
             return sourceTableNameService.resolve(flowId, dsId, table.trim());
