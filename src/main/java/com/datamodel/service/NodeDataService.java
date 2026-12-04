@@ -131,7 +131,8 @@ public class NodeDataService {
         response.setSource("LLM");
         List<ColumnInfo> columns = new ArrayList<>();
         for (com.datamodel.sql.OutputColumn column : preview.columns()) {
-            columns.add(new ColumnInfo(column.getName(), column.getDorisType()));
+            columns.add(new ColumnInfo(column.getName(), column.getDorisType(), null,
+                    column.getComment()));
         }
         response.setColumns(columns);
         response.setRows(preview.rows());
@@ -239,7 +240,65 @@ public class NodeDataService {
         response.setDisplaySql(displaySql);
         response.setParams(where.getParams());
         querySource(node.id(), ds, password, sql, where.getParams(), limit, response);
+        applyComments(response.getColumns(), sourceFieldComments(node));
         return response;
+    }
+
+    /** Source 配置字段的 comment（缺失时不放入），按列名小写索引。 */
+    private static Map<String, String> sourceFieldComments(DagNode node) {
+        Map<String, String> comments = new LinkedHashMap<>();
+        JsonNode fields = node.array("fields");
+        if (fields == null) {
+            return comments;
+        }
+        for (JsonNode f : fields) {
+            String name = f.path("name").asText("").trim();
+            String comment = f.path("comment").asText("").trim();
+            if (!name.isEmpty() && !comment.isEmpty()) {
+                comments.put(name.toLowerCase(java.util.Locale.ROOT), comment);
+            }
+        }
+        return comments;
+    }
+
+    /**
+     * 用逻辑输出列 comment 补全物理结果列；列名大小写不敏感，已有 comment 不覆盖。
+     * 契约兜底：源表/上游无 comment 时，展示名等于物理列名；逻辑列显式给了空注释
+     * （如 Calculator 自动生成列）则保持空，不把物理名写回为展示名。
+     */
+    private static void applyComments(List<ColumnInfo> columns, Map<String, String> comments) {
+        if (columns == null) {
+            return;
+        }
+        for (ColumnInfo column : columns) {
+            if (column.getName() == null || column.getComment() != null) {
+                continue;
+            }
+            String key = column.getName().toLowerCase(java.util.Locale.ROOT);
+            if (comments != null && comments.containsKey(key)) {
+                String comment = comments.get(key);
+                column.setComment(comment == null ? "" : comment.trim());
+            } else {
+                column.setComment(column.getName());
+            }
+        }
+    }
+
+    private static Map<String, String> outputColumnComments(
+            List<com.datamodel.sql.OutputColumn> columns) {
+        Map<String, String> comments = new LinkedHashMap<>();
+        if (columns == null) {
+            return comments;
+        }
+        for (com.datamodel.sql.OutputColumn column : columns) {
+            if (column.getName() == null) {
+                continue;
+            }
+            String key = column.getName().toLowerCase(java.util.Locale.ROOT);
+            String comment = column.getComment();
+            comments.put(key, comment == null || comment.trim().isEmpty() ? "" : comment);
+        }
+        return comments;
     }
 
     private void querySource(String nodeId, DataSourceEntity ds, String password, String sql,
@@ -284,7 +343,10 @@ public class NodeDataService {
             throw new BizException(ErrorCode.DAG_INVALID,
                     "节点上游配置不完整，请先检查上游节点：" + node.id(), data);
         }
-        String sql = limitWrapperSql(built.getSql(), limit);
+        // 排序节点的 ORDER BY 必须留在最外层；外层 SELECT * 包装会让 Doris 丢失内层顺序。
+        String sql = "sort_rows".equals(node.type())
+                ? sortRowsPreviewSql(built.getSql(), limit)
+                : limitWrapperSql(built.getSql(), limit);
 
         NodeDataPreviewResponse response = new NodeDataPreviewResponse();
         response.setSource("DORIS");
@@ -292,12 +354,18 @@ public class NodeDataService {
         response.setDisplaySql(sql);
         response.setParams(new ArrayList<>(built.getParams()));
         queryDoris(node.id(), sql, built.getParams(), limit, response);
+        applyComments(response.getColumns(), outputColumnComments(built.getOutputColumns()));
         return response;
     }
 
     /** 预览 SQL 一律下推 LIMIT，外层只读包装，不改变内层语义。 */
     static String limitWrapperSql(String inner, int limit) {
         return "SELECT * FROM (\n" + inner + "\n) AS `dm_preview` LIMIT " + limit;
+    }
+
+    /** 排序预览：LIMIT 直接追加到内层，ORDER BY 始终处于最外层。 */
+    static String sortRowsPreviewSql(String inner, int limit) {
+        return inner + "\nLIMIT " + limit;
     }
 
     /** 预览前确认上游表已存在（源副本表或上游节点中间表），缺失时给出可操作的错误。 */

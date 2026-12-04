@@ -95,7 +95,8 @@ public class SinkConfigParser {
         List<SinkField> resolved = new ArrayList<>();
         if (config.getFieldMapping().isEmpty()) {
             for (OutputColumn column : byName.values()) {
-                resolved.add(new SinkField(column.getName(), column.getName(), column.getDorisType()));
+                resolved.add(new SinkField(column.getName(), column.getName(),
+                        column.getDorisType(), column.getComment()));
             }
         } else {
             Set<String> targets = new LinkedHashSet<>();
@@ -131,7 +132,10 @@ public class SinkConfigParser {
                 if (type == null || type.trim().isEmpty()) {
                     type = upstream == null ? "STRING" : upstream.getDorisType();
                 }
-                resolved.add(new SinkField(actualSource, target, type));
+                String comment = upstream != null && upstream.getComment() != null
+                        && !upstream.getComment().trim().isEmpty()
+                        ? upstream.getComment() : field.getComment();
+                resolved.add(new SinkField(actualSource, target, type, comment));
             }
         }
 
@@ -223,8 +227,9 @@ public class SinkConfigParser {
             String source = item.path("source").asText(item.path("field").asText(""));
             String target = item.path("target").asText(source);
             String type = item.path("type").asText(null);
+            String comment = item.path("comment").asText(null);
             fields.add(new SinkField(source == null ? "" : source.trim(),
-                    target == null ? "" : target.trim(), type));
+                    target == null ? "" : target.trim(), type, comment));
         }
         return fields;
     }

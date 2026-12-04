@@ -52,12 +52,14 @@ public final class SinkDdlBuilder {
             for (String key : keys) {
                 SinkField field = byTarget.get(key.toLowerCase(Locale.ROOT));
                 defs.add(Identifiers.quote(field.getTarget(), quote) + " "
-                        + TargetTypeMapper.toTarget(targetType, field.getType()) + " NOT NULL");
+                        + TargetTypeMapper.toTarget(targetType, field.getType()) + " NOT NULL"
+                        + columnComment(field, doris));
             }
             for (SinkField field : config.getFieldMapping()) {
                 if (!keys.contains(field.getTarget())) {
                     defs.add(Identifiers.quote(field.getTarget(), quote) + " "
-                            + TargetTypeMapper.toTarget(targetType, field.getType()) + " NULL");
+                            + TargetTypeMapper.toTarget(targetType, field.getType()) + " NULL"
+                            + columnComment(field, doris));
                 }
             }
         } else {
@@ -66,7 +68,8 @@ public final class SinkDdlBuilder {
             }
             for (SinkField field : config.getFieldMapping()) {
                 defs.add(Identifiers.quote(field.getTarget(), quote) + " "
-                        + TargetTypeMapper.toTarget(targetType, field.getType()));
+                        + TargetTypeMapper.toTarget(targetType, field.getType())
+                        + columnComment(field, doris));
             }
         }
         StringBuilder ddl = new StringBuilder();
@@ -92,6 +95,18 @@ public final class SinkDdlBuilder {
             ddl.append("\nPROPERTIES (\"replication_num\" = \"1\")");
         }
         return ddl.toString();
+    }
+
+    /** 仅 Doris 目标追加列 COMMENT；注释缺失时用目标列名兜底。 */
+    private static String columnComment(SinkField field, boolean doris) {
+        if (!doris) {
+            return "";
+        }
+        String comment = field.getComment();
+        if (comment == null || comment.trim().isEmpty()) {
+            comment = field.getTarget();
+        }
+        return " COMMENT '" + comment.replace("\\", "\\\\").replace("'", "''") + "'";
     }
 
     /** 主键按映射目标列归一（大小写），未出现在映射中的键无法建表。 */

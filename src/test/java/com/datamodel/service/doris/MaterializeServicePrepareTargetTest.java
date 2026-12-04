@@ -4,11 +4,14 @@ import com.datamodel.domain.TableRegistryEntity;
 import com.datamodel.sql.SqlBuilderFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.Collections;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -66,6 +69,36 @@ class MaterializeServicePrepareTargetTest {
         assertFalse(service.prepareTarget(TABLE, FINGERPRINT, columns()));
         verify(dorisClient, never()).dropTable(anyString());
         verify(dorisClient).createTable(anyString(), eq(TABLE));
+    }
+
+    @Test
+    void createDdlCarriesColumnComment() {
+        when(dorisClient.tableExists(TABLE)).thenReturn(false);
+
+        service.prepareTarget(TABLE, FINGERPRINT,
+                Collections.singletonList(
+                        new MaterializeService.DdlColumn("order_id", "BIGINT", "订单ID")));
+
+        ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
+        verify(dorisClient).createTable(ddl.capture(), eq(TABLE));
+        assertTrue(ddl.getValue().contains("`order_id` BIGINT NULL COMMENT '订单ID'"));
+        assertFalse(ddl.getValue().contains("`__dm_rowid` BIGINT NOT NULL COMMENT"),
+                "隐藏列不写注释");
+    }
+
+    @Test
+    void fingerprintChangesWhenOnlyCommentChanges() {
+        String plain = MaterializeService.fingerprint(
+                Collections.singletonList(new MaterializeService.DdlColumn("order_id", "BIGINT")));
+        String commented = MaterializeService.fingerprint(Collections.singletonList(
+                new MaterializeService.DdlColumn("order_id", "BIGINT", "订单ID")));
+        String same = MaterializeService.fingerprint(Collections.singletonList(
+                new MaterializeService.DdlColumn("order_id", "BIGINT", "订单号")));
+
+        assertNotEquals(plain, commented);
+        assertNotEquals(commented, same);
+        assertEquals(plain, MaterializeService.fingerprint(
+                Collections.singletonList(new MaterializeService.DdlColumn("order_id", "BIGINT"))));
     }
 
     private static List<MaterializeService.DdlColumn> columns() {

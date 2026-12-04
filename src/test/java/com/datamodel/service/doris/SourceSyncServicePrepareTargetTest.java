@@ -79,6 +79,6 @@ class SourceSyncServicePrepareTargetTest {
 
     private static List<SourceSyncService.TargetColumn> columns() {
         return Collections.singletonList(new SourceSyncService.TargetColumn(
-                "order_id", "order_id", "BIGINT", null));
+                "order_id", "order_id", "BIGINT", null, "订单编号"));
     }
 }

@@ -183,7 +183,12 @@ public class SourceSyncService {
             }
             used.add(unique.toLowerCase(Locale.ROOT));
             TypeMapping mapping = typeMappingRegistry.map(dialect, c.getType());
-            TargetColumn tc = new TargetColumn(c.getName(), unique, mapping.getDorisType(), mapping.getWarning());
+            String comment = c.getComment();
+            if (comment == null || comment.trim().isEmpty()) {
+                comment = unique;
+            }
+            TargetColumn tc = new TargetColumn(c.getName(), unique, mapping.getDorisType(),
+                    mapping.getWarning(), comment);
             result.add(tc);
             index++;
         }
@@ -214,6 +219,9 @@ public class SourceSyncService {
         for (TargetColumn c : targets) {
             ddl.append(",\n  ").append(Identifiers.quote(c.targetName, Identifiers.QuoteStyle.BACKTICK))
                     .append(" ").append(c.dorisType).append(" NULL");
+            if (c.comment != null && !c.comment.trim().isEmpty()) {
+                ddl.append(" COMMENT '").append(MaterializeService.escapeComment(c.comment)).append('\'');
+            }
         }
         ddl.append("\n) DUPLICATE KEY(`__dm_rowid`) DISTRIBUTED BY HASH(`__dm_rowid`) BUCKETS 1 ")
                 .append("PROPERTIES (\"replication_num\" = \"1\")");
@@ -509,7 +517,8 @@ public class SourceSyncService {
     private static String fingerprint(List<TargetColumn> columns) {
         StringBuilder sb = new StringBuilder();
         for (TargetColumn c : columns) {
-            sb.append(c.targetName).append(':').append(c.dorisType).append(';');
+            sb.append(c.targetName).append(':').append(c.dorisType)
+                    .append(':').append(c.comment).append(';');
         }
         return sha256(sb.toString()).substring(0, 16);
     }
@@ -534,12 +543,14 @@ public class SourceSyncService {
         final String targetName;
         final String dorisType;
         final String warning;
+        final String comment;
 
-        TargetColumn(String sourceName, String targetName, String dorisType, String warning) {
+        TargetColumn(String sourceName, String targetName, String dorisType, String warning, String comment) {
             this.sourceName = sourceName;
             this.targetName = targetName;
             this.dorisType = dorisType;
             this.warning = warning;
+            this.comment = comment;
         }
     }
 }

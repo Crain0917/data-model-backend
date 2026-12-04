@@ -65,6 +65,7 @@ public class SinkWriteService {
     private final DataSourceService dataSourceService;
     private final AesGcmCipher aesGcmCipher;
     private final ObjectMapper objectMapper;
+    private final com.datamodel.sql.SqlBuilderFactory sqlBuilderFactory;
 
     public SinkWriteService(DorisClient dorisClient,
                             DorisNameSanitizer nameSanitizer,
@@ -74,7 +75,8 @@ public class SinkWriteService {
                             JdbcConnector jdbcConnector,
                             DataSourceService dataSourceService,
                             AesGcmCipher aesGcmCipher,
-                            ObjectMapper objectMapper) {
+                            ObjectMapper objectMapper,
+                            com.datamodel.sql.SqlBuilderFactory sqlBuilderFactory) {
         this.dorisClient = dorisClient;
         this.nameSanitizer = nameSanitizer;
         this.sourceTableNameService = sourceTableNameService;
@@ -84,6 +86,7 @@ public class SinkWriteService {
         this.dataSourceService = dataSourceService;
         this.aesGcmCipher = aesGcmCipher;
         this.objectMapper = objectMapper;
+        this.sqlBuilderFactory = sqlBuilderFactory;
     }
 
     public interface LogSink {
@@ -96,12 +99,14 @@ public class SinkWriteService {
         DagNode upstream = upstreamNode(dagJson, node);
         String upstreamTable = upstreamTable(upstream, flowId);
         List<ColumnInfo> physical = materializedColumns(node, upstream, upstreamTable);
+        Map<String, String> comments = logicalComments(dagJson, flowId, upstream);
         List<OutputColumn> outputColumns = new ArrayList<>();
         Set<String> physicalNames = new LinkedHashSet<>();
         for (ColumnInfo column : physical) {
             physicalNames.add(column.getName());
             if (!SinkSqlPlanner.isHidden(column.getName())) {
-                outputColumns.add(new OutputColumn(column.getName(), column.getType()));
+                outputColumns.add(new OutputColumn(column.getName(), column.getType(),
+                        comments.get(column.getName().toLowerCase(Locale.ROOT))));
             }
         }
         config = configParser.resolve(config, outputColumns);
@@ -197,6 +202,25 @@ public class SinkWriteService {
         DagNode upstream = upstreamNode(dagJson, sinkNode);
         String table = upstreamTable(upstream, flowId);
         materializedColumns(sinkNode, upstream, table);
+    }
+
+    /** 上游逻辑输出列的 comment（按物理名小写索引）；解析失败时返回空表，不阻断写入。 */
+    private Map<String, String> logicalComments(JsonNode dagJson, long flowId, DagNode upstream) {
+        Map<String, String> comments = new HashMap<>();
+        if (sqlBuilderFactory == null) {
+            return comments;
+        }
+        try {
+            for (OutputColumn column : sqlBuilderFactory.build(dagJson, flowId,
+                    upstream.id()).getOutputColumns()) {
+                if (column.getName() != null && column.getComment() != null) {
+                    comments.put(column.getName().toLowerCase(Locale.ROOT), column.getComment());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("解析上游字段注释失败 flow={} node={}：{}", flowId, upstream.id(), e.getMessage());
+        }
+        return comments;
     }
 
     private DagNode upstreamNode(JsonNode dagJson, DagNode node) {
@@ -781,7 +805,7 @@ public class SinkWriteService {
         for (SinkField field : config.getFieldMapping()) {
             String name = actualNames.get(field.getTarget().toLowerCase(Locale.ROOT));
             rewritten.add(new SinkField(field.getSource(),
-                    name == null ? field.getTarget() : name, field.getType()));
+                    name == null ? field.getTarget() : name, field.getType(), field.getComment()));
         }
         config.setFieldMapping(rewritten);
     }

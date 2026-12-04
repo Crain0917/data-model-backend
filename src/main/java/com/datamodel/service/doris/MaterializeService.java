@@ -132,6 +132,10 @@ public class MaterializeService {
         for (DdlColumn c : columns) {
             ddl.append(",\n  ").append(Identifiers.quote(c.name, Identifiers.QuoteStyle.BACKTICK))
                     .append(" ").append(c.dorisType).append(" NULL");
+            String comment = c.comment;
+            if (comment != null && !comment.trim().isEmpty()) {
+                ddl.append(" COMMENT '").append(escapeComment(comment)).append('\'');
+            }
         }
         ddl.append("\n) DUPLICATE KEY(`__dm_rowid`) DISTRIBUTED BY HASH(`__dm_rowid`) BUCKETS 1 ")
                 .append("PROPERTIES (\"replication_num\" = \"1\")");
@@ -232,10 +236,15 @@ public class MaterializeService {
             while (!used.add(unique.toLowerCase(Locale.ROOT))) {
                 unique = name + "_" + suffix++;
             }
-            result.add(new DdlColumn(unique, normalizeType(c.getDorisType())));
+            result.add(new DdlColumn(unique, normalizeType(c.getDorisType()), c.getComment()));
             index++;
         }
         return result;
+    }
+
+    /** Doris COMMENT 单引号转义：反斜杠优先，再双写单引号。 */
+    static String escapeComment(String comment) {
+        return comment.replace("\\", "\\\\").replace("'", "''");
     }
 
     /** 建表类型一律走类型映射注册表，禁止在此维护第二套白名单。 */
@@ -247,10 +256,11 @@ public class MaterializeService {
         return mapping.getDorisType();
     }
 
-    private static String fingerprint(List<DdlColumn> columns) {
+    static String fingerprint(List<DdlColumn> columns) {
         StringBuilder sb = new StringBuilder();
         for (DdlColumn c : columns) {
-            sb.append(c.name).append(':').append(c.dorisType).append(';');
+            sb.append(c.name).append(':').append(c.dorisType).append(':')
+                    .append(c.comment == null ? "" : c.comment).append(';');
         }
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -269,10 +279,16 @@ public class MaterializeService {
     static final class DdlColumn {
         final String name;
         final String dorisType;
+        final String comment;
 
         DdlColumn(String name, String dorisType) {
+            this(name, dorisType, null);
+        }
+
+        DdlColumn(String name, String dorisType, String comment) {
             this.name = name;
             this.dorisType = dorisType;
+            this.comment = comment;
         }
     }
 }

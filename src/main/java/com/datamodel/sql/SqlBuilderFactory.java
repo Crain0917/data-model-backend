@@ -87,6 +87,32 @@ public class SqlBuilderFactory {
         return new OutputColumn(name, typeMappingRegistry.normalize(null, rawType).getDorisType());
     }
 
+    private OutputColumn column(String name, String rawType, String comment) {
+        return new OutputColumn(name, typeMappingRegistry.normalize(null, rawType).getDorisType(),
+                comment);
+    }
+
+    /**
+     * 输出列 comment 解析：行内 comment 优先，其次同名上游列的历史注释，最后物理名。
+     * 物理名与上游字段不同（已重命名）时仍沿用上游注释，保证中文展示名跟着字段走。
+     */
+    private static String resolveComment(JsonNode row, OutputColumn upstream, String outputName) {
+        return resolveComment(row == null ? null : row.path("comment").asText(null),
+                upstream, outputName);
+    }
+
+    private static String resolveComment(String rowComment, OutputColumn upstream,
+                                         String outputName) {
+        if (rowComment != null && !rowComment.trim().isEmpty()) {
+            return rowComment.trim();
+        }
+        if (upstream != null && upstream.getComment() != null
+                && !upstream.getComment().trim().isEmpty()) {
+            return upstream.getComment();
+        }
+        return outputName;
+    }
+
     public SqlBuildResult build(JsonNode dagJson, long flowId, String targetNodeId) {
         Dag dag = Dag.parse(dagJson);
         DagNode target = dag.node(targetNodeId);
@@ -754,17 +780,26 @@ public class SqlBuilderFactory {
     private static final Set<String> REPLACE_STRATEGIES = new LinkedHashSet<>(
             java.util.Arrays.asList("VALUE", "MAX", "MIN", "AVG", "MEDIAN", "MODE"));
 
+    private static final Set<String> REPLACE_MATCHES = new LinkedHashSet<>(
+            java.util.Arrays.asList("NULL", "EMPTY", "BOTH"));
+
     private static final class ReplaceRule {
         final String field;
         final String strategy;
         final String value;
         final String output;
+        final String comment;
+        /** 匹配目标：NULL（默认）/ EMPTY / BOTH。 */
+        final String match;
 
-        ReplaceRule(String field, String strategy, String value, String output) {
+        ReplaceRule(String field, String strategy, String value, String output, String comment,
+                    String match) {
             this.field = field;
             this.strategy = strategy;
             this.value = value;
             this.output = output;
+            this.comment = comment;
+            this.match = match;
         }
 
         boolean inPlace(String columnName) {
@@ -809,12 +844,15 @@ public class SqlBuilderFactory {
             return rules;
         }
         for (JsonNode r : arr) {
-            // treatEmptyAsNull 已废弃：旧 DAG 里的该字段直接忽略，只替换 NULL。
+            // treatEmptyAsNull 已废弃：旧 DAG 里的该字段直接忽略；match 缺省按 NULL。
+            String match = r.path("match").asText("").trim().toUpperCase(Locale.ROOT);
             rules.add(new ReplaceRule(
                     r.path("field").asText("").trim(),
                     r.path("strategy").asText("").trim().toUpperCase(Locale.ROOT),
                     r.hasNonNull("value") ? r.get("value").asText() : null,
-                    r.path("output").asText("").trim()));
+                    r.path("output").asText("").trim(),
+                    r.path("comment").asText(null),
+                    match.isEmpty() ? "NULL" : match));
         }
         return rules;
     }
@@ -870,6 +908,16 @@ public class SqlBuilderFactory {
                                 ? "替换缺失值的策略不能为空"
                                 : "替换缺失值不支持的策略：" + rule.strategy);
             }
+            if (!REPLACE_MATCHES.contains(rule.match)) {
+                throw paramError(node, "REPLACE_MATCH_INVALID",
+                        "替换缺失值的匹配方式不支持：" + rule.match
+                                + "（可选 NULL、EMPTY、BOTH）");
+            }
+            if (!"NULL".equals(rule.match) && !"VALUE".equals(rule.strategy)) {
+                throw paramError(node, "REPLACE_MATCH_UNSUPPORTED",
+                        "字段 " + column.getName() + " 的匹配方式 " + rule.match
+                                + " 只支持自定义值策略；请将策略改为自定义值");
+            }
             boolean numeric = isNumericType(column.getDorisType());
             if (!"VALUE".equals(rule.strategy) && !numeric) {
                 throw paramError(node, "REPLACE_STRATEGY_UNSUPPORTED",
@@ -904,7 +952,16 @@ public class SqlBuilderFactory {
         boolean numeric = isNumericType(column.getDorisType());
         if ("VALUE".equals(rule.strategy)) {
             String literal = numeric ? rule.value.trim() : stringLiteral(rule.value);
-            return "COALESCE(" + ref + ", " + literal + ")";
+            switch (rule.match) {
+                case "EMPTY":
+                    return "CASE WHEN " + ref + " IS NULL THEN NULL WHEN " + ref
+                            + " = '' THEN " + literal + " ELSE " + ref + " END";
+                case "BOTH":
+                    return "CASE WHEN " + ref + " IS NULL OR " + ref + " = '' THEN "
+                            + literal + " ELSE " + ref + " END";
+                default:
+                    return "COALESCE(" + ref + ", " + literal + ")";
+            }
         }
         String statRef = "`dm_stat`." + Identifiers.quote(statAliases.get(rule), q);
         return "CAST(COALESCE(" + ref + ", " + statRef + ") AS "
@@ -1296,11 +1353,13 @@ public class SqlBuilderFactory {
 
     private static final class SplitPart {
         final Integer index;
-        final String output;
+        String output;
+        final String comment;
 
-        SplitPart(Integer index, String output) {
+        SplitPart(Integer index, String output, String comment) {
             this.index = index;
             this.output = output;
+            this.comment = comment;
         }
     }
 
@@ -1312,7 +1371,8 @@ public class SqlBuilderFactory {
         }
         for (JsonNode p : arr) {
             Integer index = intOrNull(p.get("index"));
-            parts.add(new SplitPart(index, p.path("output").asText("").trim()));
+            parts.add(new SplitPart(index, p.path("output").asText("").trim(),
+                    p.path("comment").asText(null)));
         }
         return parts;
     }
@@ -1334,10 +1394,6 @@ public class SqlBuilderFactory {
         if (parts.isEmpty()) {
             throw paramError(node, "SPLIT_PARTS_EMPTY", "拆分字段至少需要配置一个输出片段");
         }
-        Set<String> outputs = new LinkedHashSet<>();
-        for (OutputColumn column : upCols) {
-            outputs.add(column.getName().toLowerCase(Locale.ROOT));
-        }
         Set<Integer> indexes = new LinkedHashSet<>();
         for (SplitPart part : parts) {
             if (part.index == null || part.index < 1) {
@@ -1348,14 +1404,37 @@ public class SqlBuilderFactory {
                 throw paramError(node, "SPLIT_INDEX_DUPLICATE",
                         "拆分片段的序号不能重复：" + part.index);
             }
+        }
+        assignSplitOutputNames(node, parts, upCols);
+    }
+
+    /**
+     * 拆分多列输出名：用户填写的先占位并校验重名；留空的按片段序号生成
+     * split_&lt;index&gt;，与上游或已占用名冲突时追加 _2/_3…。SQL 构建与
+     * outputColumns 都经由此处，保证预览/运行列名一致。
+     */
+    private static void assignSplitOutputNames(DagNode node, List<SplitPart> parts,
+                                               List<OutputColumn> upCols) {
+        Set<String> used = new LinkedHashSet<>();
+        for (OutputColumn column : upCols) {
+            used.add(column.getName().toLowerCase(Locale.ROOT));
+        }
+        for (SplitPart part : parts) {
             if (part.output.isEmpty()) {
-                throw paramError(node, "SPLIT_OUTPUT_EMPTY", "拆分片段的输出字段名不能为空");
+                continue;
             }
             String out = requireOutputName(node, part.output, "SPLIT_OUTPUT_INVALID", "拆分字段");
-            if (!outputs.add(out.toLowerCase(Locale.ROOT))) {
+            if (!used.add(out.toLowerCase(Locale.ROOT))) {
                 throw paramError(node, "SPLIT_OUTPUT_DUPLICATE",
                         "拆分字段输出字段重名：" + out);
             }
+            part.output = out;
+        }
+        for (SplitPart part : parts) {
+            if (!part.output.isEmpty()) {
+                continue;
+            }
+            part.output = uniqueColumnName("split_" + part.index, used);
         }
     }
 
@@ -1442,8 +1521,52 @@ public class SqlBuilderFactory {
         return false;
     }
 
+    private static final class SplitRowsPlan {
+        final String output;
+        final boolean inPlace;
+
+        SplitRowsPlan(String output, boolean inPlace) {
+            this.output = output;
+            this.inPlace = inPlace;
+        }
+    }
+
+    /**
+     * 拆分多行输出规则（SQL 构建与 outputColumns 共用）：
+     * appendAsNewColumn=true 时始终作为新列追加，output 为空则生成 split_rows；
+     * 缺省/false 时 output 为空或等于源字段名则原地炸裂，其余保持追加新列的旧语义。
+     */
+    private SplitRowsPlan planSplitRows(DagNode node, List<OutputColumn> upCols,
+                                        OutputColumn sourceColumn, String positionOutput) {
+        String raw = node.text("output", "").trim();
+        boolean appendAsNewColumn = node.boolValue("appendAsNewColumn", false);
+        if (sourceColumn == null) {
+            // 字段不存在的错误由 validateSplitRows 给出，这里避免空指针。
+            return new SplitRowsPlan(raw, true);
+        }
+        if (appendAsNewColumn) {
+            if (raw.isEmpty()) {
+                Set<String> used = new LinkedHashSet<>();
+                for (OutputColumn column : upCols) {
+                    used.add(column.getName().toLowerCase(Locale.ROOT));
+                }
+                if (positionOutput != null && !positionOutput.isEmpty()) {
+                    used.add(positionOutput.toLowerCase(Locale.ROOT));
+                }
+                return new SplitRowsPlan(uniqueColumnName("split_rows", used), false);
+            }
+            return new SplitRowsPlan(requireOutputName(node, raw, "SPLIT_OUTPUT_INVALID",
+                    "拆分字段为多行"), false);
+        }
+        if (raw.isEmpty() || raw.equals(sourceColumn.getName())) {
+            return new SplitRowsPlan(sourceColumn.getName(), true);
+        }
+        return new SplitRowsPlan(requireOutputName(node, raw, "SPLIT_OUTPUT_INVALID",
+                "拆分字段为多行"), false);
+    }
+
     private void validateSplitRows(DagNode node, List<OutputColumn> upCols,
-                                   OutputColumn sourceColumn, String delimiter, String output,
+                                   OutputColumn sourceColumn, String delimiter, SplitRowsPlan plan,
                                    boolean keepOriginal, String positionOutput) {
         if (upCols.isEmpty()) {
             throw paramError(node, "SPLIT_UPSTREAM_UNKNOWN",
@@ -1456,11 +1579,8 @@ public class SqlBuilderFactory {
         if (delimiter == null || delimiter.isEmpty()) {
             throw paramError(node, "SPLIT_DELIMITER_EMPTY", "拆分字段的分隔符不能为空");
         }
-        if (output.isEmpty()) {
-            throw paramError(node, "SPLIT_OUTPUT_EMPTY", "拆分字段为多行的输出字段名不能为空");
-        }
-        String out = requireOutputName(node, output, "SPLIT_OUTPUT_INVALID", "拆分字段为多行");
-        boolean inPlace = out.equals(sourceColumn.getName());
+        String out = plan.output;
+        boolean inPlace = plan.inPlace;
         Set<String> outputs = new LinkedHashSet<>();
         for (OutputColumn column : upCols) {
             if (inPlace) {
@@ -1502,15 +1622,16 @@ public class SqlBuilderFactory {
         String field = node.text("field", "").trim();
         OutputColumn sourceColumn = findColumn(upCols, field);
         String delimiter = node.text("delimiter", null);
-        String output = node.text("output", "").trim();
         boolean keepOriginal = node.boolValue("keepOriginal", true);
         boolean trim = node.boolValue("trim", true);
         boolean dropEmpty = node.boolValue("dropEmpty", false);
         String positionOutput = node.text("positionOutput", "").trim();
-        validateSplitRows(node, upCols, sourceColumn, delimiter, output, keepOriginal,
+        SplitRowsPlan plan = planSplitRows(node, upCols, sourceColumn, positionOutput);
+        validateSplitRows(node, upCols, sourceColumn, delimiter, plan, keepOriginal,
                 positionOutput);
 
-        boolean inPlace = output.equals(sourceColumn.getName());
+        boolean inPlace = plan.inPlace;
+        String output = plan.output;
         Set<String> taken = new LinkedHashSet<>();
         String lvAlias = uniqueAlias(upCols, "__dm_lv", taken);
         String posAlias = uniqueAlias(upCols, "__dm_pos", taken);
@@ -1582,14 +1703,16 @@ public class SqlBuilderFactory {
         final String unmatched;
         final String unmatchedValue;
         final List<ValueMapping> mappings;
+        final String comment;
 
         ValueRule(String field, String output, String unmatched, String unmatchedValue,
-                  List<ValueMapping> mappings) {
+                  List<ValueMapping> mappings, String comment) {
             this.field = field;
             this.output = output;
             this.unmatched = unmatched;
             this.unmatchedValue = unmatchedValue;
             this.mappings = mappings;
+            this.comment = comment;
         }
 
         boolean inPlace(String columnName) {
@@ -1619,7 +1742,8 @@ public class SqlBuilderFactory {
                     r.path("output").asText("").trim(),
                     unmatched.isEmpty() ? "KEEP" : unmatched,
                     r.hasNonNull("unmatchedValue") ? r.get("unmatchedValue").asText() : null,
-                    mappings));
+                    mappings,
+                    r.path("comment").asText(null)));
         }
         return rules;
     }
@@ -2096,6 +2220,8 @@ public class SqlBuilderFactory {
         String nameOutput;
         String valueOutput;
         String valueType;
+        String nameComment;
+        String valueComment;
         boolean skipNull;
     }
 
@@ -2121,6 +2247,8 @@ public class SqlBuilderFactory {
         c.valueOutput = node.text("valueOutput", "").trim();
         String valueType = node.text("valueType", "STRING").trim().toUpperCase(Locale.ROOT);
         c.valueType = valueType.isEmpty() ? "STRING" : valueType;
+        c.nameComment = node.text("nameComment", null);
+        c.valueComment = node.text("valueComment", null);
         c.skipNull = node.boolValue("skipNull", false);
         return c;
     }
@@ -2203,8 +2331,10 @@ public class SqlBuilderFactory {
                 result.add(column);
             }
         }
-        result.add(new OutputColumn(c.nameOutput, "STRING"));
-        result.add(new OutputColumn(c.valueOutput, c.valueType));
+        result.add(new OutputColumn(c.nameOutput, "STRING",
+                resolveComment(c.nameComment, null, c.nameOutput)));
+        result.add(new OutputColumn(c.valueOutput, c.valueType,
+                resolveComment(c.valueComment, null, c.valueOutput)));
         return result;
     }
 
@@ -2266,21 +2396,50 @@ public class SqlBuilderFactory {
 
     // ------------------------------------------------ replace in string
 
+    private static final class StringReplaceRule {
+        final String search;
+        final String replacement;
+        final boolean useRegex;
+
+        StringReplaceRule(String search, String replacement, boolean useRegex) {
+            this.search = search;
+            this.replacement = replacement;
+            this.useRegex = useRegex;
+        }
+    }
+
     private static final class ReplaceInStringConfig {
         String field;
         String output;
-        String search;
-        String replacement;
-        boolean useRegex;
+        String comment;
+        /** 按顺序依次作用于同一输入字段；空 search 的规则在解析时忽略。 */
+        List<StringReplaceRule> rules = new ArrayList<>();
     }
 
+    /** 新契约 rules[] 优先；旧配置只有 search/replacement/useRegex 时按单条处理。 */
     private ReplaceInStringConfig parseReplaceInString(DagNode node) {
         ReplaceInStringConfig c = new ReplaceInStringConfig();
         c.field = node.text("field", "").trim();
         c.output = node.text("output", "").trim();
-        c.search = node.text("search", "");
-        c.replacement = node.text("replacement", "");
-        c.useRegex = node.boolValue("useRegex", false);
+        c.comment = node.text("comment", null);
+        JsonNode rules = node.array("rules");
+        if (rules != null) {
+            for (JsonNode rule : rules) {
+                String search = rule.path("search").asText("");
+                if (search.isEmpty()) {
+                    continue;
+                }
+                c.rules.add(new StringReplaceRule(search,
+                        rule.path("replacement").asText(""),
+                        rule.path("useRegex").asBoolean(false)));
+            }
+        } else {
+            String search = node.text("search", "");
+            if (!search.isEmpty()) {
+                c.rules.add(new StringReplaceRule(search, node.text("replacement", ""),
+                        node.boolValue("useRegex", false)));
+            }
+        }
         return c;
     }
 
@@ -2309,17 +2468,19 @@ public class SqlBuilderFactory {
                     "替换字符串的输入字段必须是字符串类型：" + column.getName()
                             + "（" + column.getDorisType() + "）");
         }
-        if (c.search.isEmpty()) {
+        if (c.rules.isEmpty()) {
             throw paramError(node, "REPLACE_IN_STRING_SEARCH_EMPTY",
-                    "替换字符串的查找内容不能为空");
+                    "替换字符串至少需要一条查找内容非空的规则");
         }
-        if (c.useRegex) {
-            try {
-                java.util.regex.Pattern.compile(c.search);
-            } catch (java.util.regex.PatternSyntaxException e) {
-                throw paramError(node, "REPLACE_IN_STRING_REGEX_INVALID",
-                        "替换字符串的正则表达式不合法（字段 " + column.getName() + "）："
-                                + e.getDescription());
+        for (StringReplaceRule rule : c.rules) {
+            if (rule.useRegex) {
+                try {
+                    java.util.regex.Pattern.compile(rule.search);
+                } catch (java.util.regex.PatternSyntaxException e) {
+                    throw paramError(node, "REPLACE_IN_STRING_REGEX_INVALID",
+                            "替换字符串的正则表达式不合法（字段 " + column.getName() + "）："
+                                    + e.getDescription());
+                }
             }
         }
         if (!replaceInPlace(c, column)) {
@@ -2334,12 +2495,16 @@ public class SqlBuilderFactory {
 
     private static String replaceInStringExpression(ReplaceInStringConfig c, OutputColumn column,
                                                     String alias, Identifiers.QuoteStyle q) {
-        String ref = Identifiers.ref(alias, column.getName(), q);
-        String function = c.useRegex ? "REGEXP_REPLACE" : "REPLACE";
-        String replacement = c.useRegex ? regexReplacement(c.replacement) : c.replacement;
-        return "CAST(CASE WHEN " + ref + " IS NULL THEN NULL ELSE " + function + "(" + ref
-                + ", " + escapedStringLiteral(c.search) + ", "
-                + escapedStringLiteral(replacement) + ") END AS STRING)";
+        String expr = Identifiers.ref(alias, column.getName(), q);
+        for (StringReplaceRule rule : c.rules) {
+            String function = rule.useRegex ? "REGEXP_REPLACE" : "REPLACE";
+            String replacement = rule.useRegex
+                    ? regexReplacement(rule.replacement) : rule.replacement;
+            expr = "CASE WHEN " + expr + " IS NULL THEN NULL ELSE " + function + "(" + expr
+                    + ", " + escapedStringLiteral(rule.search) + ", "
+                    + escapedStringLiteral(replacement) + ") END";
+        }
+        return "CAST(" + expr + " AS STRING)";
     }
 
     /** 契约里用户按 $1 / ${1} 引用分组，Doris REGEXP_REPLACE 用 \1。 */
@@ -2419,10 +2584,12 @@ public class SqlBuilderFactory {
     private static final class PivotValueSpec {
         final String value;
         final String output;
+        final String comment;
 
-        PivotValueSpec(String value, String output) {
+        PivotValueSpec(String value, String output, String comment) {
             this.value = value;
             this.output = output;
+            this.comment = comment;
         }
     }
 
@@ -2447,7 +2614,8 @@ public class SqlBuilderFactory {
             for (JsonNode v : arr) {
                 c.pivotValues.add(new PivotValueSpec(
                         v.hasNonNull("value") ? v.get("value").asText() : null,
-                        v.path("output").asText("").trim()));
+                        v.path("output").asText("").trim(),
+                        v.path("comment").asText(null)));
             }
         }
         return c;
@@ -2553,12 +2721,14 @@ public class SqlBuilderFactory {
         List<OutputColumn> result = new ArrayList<>();
         for (String field : c.groupFields) {
             OutputColumn column = findColumn(upCols, field);
-            result.add(new OutputColumn(column.getName(), column.getDorisType()));
+            result.add(new OutputColumn(column.getName(), column.getDorisType(),
+                    column.getComment()));
         }
         OutputColumn value = findColumn(upCols, c.valueField);
         for (PivotValueSpec spec : c.pivotValues) {
             result.add(new OutputColumn(spec.output,
-                    pivotOutputType(c.aggregate, value.getDorisType())));
+                    pivotOutputType(c.aggregate, value.getDorisType()),
+                    resolveComment(spec.comment, null, spec.output)));
         }
         return result;
     }
@@ -2645,7 +2815,8 @@ public class SqlBuilderFactory {
                     }
                     String field = s.path("field").asText("");
                     String out = s.path("alias").asText(field);
-                    result.add(column(out, typeOf(upCols, field, s.path("type").asText("STRING"))));
+                    result.add(column(out, typeOf(upCols, field, s.path("type").asText("STRING")),
+                            resolveComment(s, findColumn(upCols, field), out)));
                 }
                 return result.isEmpty() ? upCols : result;
             }
@@ -2662,7 +2833,8 @@ public class SqlBuilderFactory {
                     for (JsonNode g : groups) {
                         String field = g.path("field").asText("");
                         String out = g.path("alias").asText(field);
-                        result.add(column(out, typeOf(upCols, field, g.path("type").asText("STRING"))));
+                        result.add(column(out, typeOf(upCols, field, g.path("type").asText("STRING")),
+                                resolveComment(g, findColumn(upCols, field), out)));
                     }
                 }
                 JsonNode aggregates = node.array("aggregates");
@@ -2681,7 +2853,7 @@ public class SqlBuilderFactory {
                         } else {
                             type = typeOf(upCols, field, "STRING");
                         }
-                        result.add(new OutputColumn(out, type));
+                        result.add(new OutputColumn(out, type, resolveComment(a, null, out)));
                     }
                 }
                 return result;
@@ -2707,8 +2879,21 @@ public class SqlBuilderFactory {
                         String field = p.path("field").asText("");
                         String out = p.path("alias").asText(field);
                         List<OutputColumn> cols = "b".equalsIgnoreCase(side) ? rightCols : leftCols;
-                        result.add(column(out, typeOf(cols, field, p.path("type").asText("STRING"))));
+                        result.add(column(out, typeOf(cols, field, p.path("type").asText("STRING")),
+                                resolveComment(p, findColumn(cols, field), out)));
                     }
+                }
+                if (!result.isEmpty()) {
+                    return result;
+                }
+                // 无投影 / 全 keep=false：与 SQL joinProjection 的自然输出列严格一致。
+                List<String> natural = naturalJoinNames(leftCols, rightCols);
+                int index = 0;
+                for (OutputColumn c : leftCols) {
+                    result.add(new OutputColumn(natural.get(index++), c.getDorisType(), c.getComment()));
+                }
+                for (OutputColumn c : rightCols) {
+                    result.add(new OutputColumn(natural.get(index++), c.getDorisType(), c.getComment()));
                 }
                 return result;
             }
@@ -2734,7 +2919,9 @@ public class SqlBuilderFactory {
                     String name = o.path("name").asText(o.path("target").asText(""));
                     JsonNode mapping = o.has("mapping") ? o.get("mapping") : o.get("sources");
                     String src = mapping == null ? null : mapping.path("a").asText(null);
-                    result.add(column(name, typeOf(firstCols, src == null ? name : src, "STRING")));
+                    String srcName = src == null ? name : src;
+                    result.add(column(name, typeOf(firstCols, srcName, "STRING"),
+                            resolveComment(o, findColumn(firstCols, srcName), name)));
                 }
                 return result;
             }
@@ -2752,7 +2939,9 @@ public class SqlBuilderFactory {
                     }
                     String type = row == null || row.targetType.isEmpty()
                             ? column.getDorisType() : convertOutputType(row);
-                    result.add(new OutputColumn(outputName(row, column.getName()), type));
+                    String out = outputName(row, column.getName());
+                    result.add(new OutputColumn(out, type,
+                            resolveComment(row == null ? null : row.comment, column, out)));
                 }
                 return result;
             }
@@ -2765,7 +2954,10 @@ public class SqlBuilderFactory {
                 List<OutputColumn> result = new ArrayList<>(upCols);
                 for (CalculatorRow row : rows) {
                     CalcSpec spec = CALC_SPECS.get(row.operation);
-                    result.add(new OutputColumn(row.output, calculatorType(node, row, spec)));
+                    String comment = row.comment == null || row.comment.trim().isEmpty()
+                            ? null : row.comment.trim();
+                    result.add(new OutputColumn(row.output, calculatorType(node, row, spec),
+                            comment, false));
                 }
                 return result;
             }
@@ -2777,7 +2969,8 @@ public class SqlBuilderFactory {
                 compileFormulas(node, rows, upCols, null, Identifiers.QuoteStyle.BACKTICK);
                 List<OutputColumn> result = new ArrayList<>(upCols);
                 for (FormulaRow row : rows) {
-                    result.add(new OutputColumn(row.output, formulaType(node, row)));
+                    result.add(new OutputColumn(row.output, formulaType(node, row),
+                            resolveComment(row.comment, null, row.output)));
                 }
                 return result;
             }
@@ -2792,14 +2985,15 @@ public class SqlBuilderFactory {
                     ReplaceRule rule = findReplaceRule(rules, column.getName());
                     String type = rule != null && rule.inPlace(column.getName())
                             ? replaceOutputType(rule, column) : column.getDorisType();
-                    result.add(new OutputColumn(column.getName(), type));
+                    result.add(new OutputColumn(column.getName(), type, column.getComment()));
                 }
                 for (ReplaceRule rule : rules) {
                     OutputColumn column = findColumn(upCols, rule.field);
                     if (rule.inPlace(column.getName())) {
                         continue;
                     }
-                    result.add(new OutputColumn(rule.output, replaceOutputType(rule, column)));
+                    result.add(new OutputColumn(rule.output, replaceOutputType(rule, column),
+                            resolveComment(rule.comment, column, rule.output)));
                 }
                 return result;
             }
@@ -2825,10 +3019,14 @@ public class SqlBuilderFactory {
                         emitSequence, emitGroup);
                 List<OutputColumn> result = new ArrayList<>(upCols);
                 if (emitSequence) {
-                    result.add(new OutputColumn(sequenceOutput, "BIGINT"));
+                    result.add(new OutputColumn(sequenceOutput, "BIGINT",
+                            resolveComment(node.text("sequenceComment", null), null,
+                                    sequenceOutput)));
                 }
                 if (emitGroup) {
-                    result.add(new OutputColumn(groupOutput, "BIGINT"));
+                    result.add(new OutputColumn(groupOutput, "BIGINT",
+                            resolveComment(node.text("groupComment", null), null,
+                                    groupOutput)));
                 }
                 return result;
             }
@@ -2847,10 +3045,12 @@ public class SqlBuilderFactory {
                     if (column.getName().equals(sourceColumn.getName()) && !keepOriginal) {
                         continue;
                     }
-                    result.add(new OutputColumn(column.getName(), column.getDorisType()));
+                    result.add(new OutputColumn(column.getName(), column.getDorisType(),
+                            column.getComment()));
                 }
                 for (SplitPart part : parts) {
-                    result.add(new OutputColumn(part.output, "STRING"));
+                    result.add(new OutputColumn(part.output, "STRING",
+                            resolveComment(part.comment, null, part.output)));
                 }
                 return result;
             }
@@ -2861,29 +3061,36 @@ public class SqlBuilderFactory {
                 String field = node.text("field", "").trim();
                 OutputColumn sourceColumn = findColumn(upCols, field);
                 String delimiter = node.text("delimiter", null);
-                String output = node.text("output", "").trim();
                 boolean keepOriginal = node.boolValue("keepOriginal", true);
                 String positionOutput = node.text("positionOutput", "").trim();
-                validateSplitRows(node, upCols, sourceColumn, delimiter, output,
+                SplitRowsPlan plan = planSplitRows(node, upCols, sourceColumn, positionOutput);
+                validateSplitRows(node, upCols, sourceColumn, delimiter, plan,
                         keepOriginal, positionOutput);
-                boolean inPlace = output.equals(sourceColumn.getName());
+                boolean inPlace = plan.inPlace;
+                String output = plan.output;
                 List<OutputColumn> result = new ArrayList<>();
                 for (OutputColumn column : upCols) {
                     if (column.getName().equals(sourceColumn.getName())) {
                         if (inPlace) {
-                            result.add(new OutputColumn(output, "STRING"));
+                            result.add(new OutputColumn(output, "STRING",
+                                    resolveComment(node.text("comment", null), column, output)));
                         } else if (keepOriginal) {
-                            result.add(new OutputColumn(column.getName(), column.getDorisType()));
+                            result.add(new OutputColumn(column.getName(), column.getDorisType(),
+                                    column.getComment()));
                         }
                         continue;
                     }
-                    result.add(new OutputColumn(column.getName(), column.getDorisType()));
+                    result.add(new OutputColumn(column.getName(), column.getDorisType(),
+                            column.getComment()));
                 }
                 if (!inPlace) {
-                    result.add(new OutputColumn(output, "STRING"));
+                    result.add(new OutputColumn(output, "STRING",
+                            resolveComment(node.text("comment", null), sourceColumn, output)));
                 }
                 if (!positionOutput.isEmpty()) {
-                    result.add(new OutputColumn(positionOutput, "BIGINT"));
+                    result.add(new OutputColumn(positionOutput, "BIGINT",
+                            resolveComment(node.text("positionComment", null), null,
+                                    positionOutput)));
                 }
                 return result;
             }
@@ -2893,11 +3100,19 @@ public class SqlBuilderFactory {
                         : outputColumns(up, dag, flowId, missing, depth + 1);
                 List<ValueRule> rules = parseValueRules(node);
                 validateValueRules(node, rules, upCols);
-                List<OutputColumn> result = new ArrayList<>(upCols);
+                List<OutputColumn> result = new ArrayList<>();
+                for (OutputColumn column : upCols) {
+                    ValueRule rule = findValueRule(rules, column.getName());
+                    String comment = rule != null && rule.inPlace(column.getName())
+                            ? resolveComment(rule.comment, column, column.getName())
+                            : column.getComment();
+                    result.add(new OutputColumn(column.getName(), column.getDorisType(), comment));
+                }
                 for (ValueRule rule : rules) {
                     OutputColumn column = findColumn(upCols, rule.field);
                     if (!rule.inPlace(column.getName())) {
-                        result.add(new OutputColumn(rule.output, column.getDorisType()));
+                        result.add(new OutputColumn(rule.output, column.getDorisType(),
+                                resolveComment(rule.comment, column, rule.output)));
                     }
                 }
                 return result;
@@ -2910,7 +3125,8 @@ public class SqlBuilderFactory {
                 validateUnique(node, config, upCols);
                 List<OutputColumn> result = new ArrayList<>();
                 for (OutputColumn column : upCols) {
-                    result.add(new OutputColumn(column.getName(), column.getDorisType()));
+                    result.add(new OutputColumn(column.getName(), column.getDorisType(),
+                            column.getComment()));
                 }
                 return result;
             }
@@ -2933,13 +3149,16 @@ public class SqlBuilderFactory {
                 List<OutputColumn> result = new ArrayList<>();
                 for (OutputColumn c : upCols) {
                     if (inPlace && c.getName().equals(column.getName())) {
-                        result.add(new OutputColumn(column.getName(), "STRING"));
+                        result.add(new OutputColumn(column.getName(), "STRING",
+                                resolveComment(config.comment, column, column.getName())));
                     } else {
-                        result.add(new OutputColumn(c.getName(), c.getDorisType()));
+                        result.add(new OutputColumn(c.getName(), c.getDorisType(),
+                                c.getComment()));
                     }
                 }
                 if (!inPlace) {
-                    result.add(new OutputColumn(config.output, "STRING"));
+                    result.add(new OutputColumn(config.output, "STRING",
+                            resolveComment(config.comment, column, config.output)));
                 }
                 return result;
             }
@@ -2966,11 +3185,13 @@ public class SqlBuilderFactory {
     private List<OutputColumn> llmOutputColumns(List<OutputColumn> upCols, DagNode node) {
         List<OutputColumn> result = new ArrayList<>();
         for (OutputColumn column : upCols) {
-            result.add(new OutputColumn(column.getName(), column.getDorisType()));
+            result.add(new OutputColumn(column.getName(), column.getDorisType(),
+                    column.getComment()));
         }
         String output = node.config().path("outputField").asText("").trim();
         if (!output.isEmpty() && findColumn(result, output) == null) {
-            result.add(new OutputColumn(output, "STRING"));
+            result.add(new OutputColumn(output, "STRING",
+                    resolveComment(node.text("outputComment", null), null, output)));
         }
         return result;
     }
@@ -3008,7 +3229,9 @@ public class SqlBuilderFactory {
             String name = f.path("name").asText("");
             String type = f.path("type").asText("STRING");
             if (!name.isEmpty()) {
-                result.add(new OutputColumn(name, dorisType(dataSourceId, type)));
+                String comment = f.path("comment").asText("");
+                result.add(new OutputColumn(name, dorisType(dataSourceId, type),
+                        comment.trim().isEmpty() ? name : comment.trim()));
             }
         }
         return result;
@@ -3048,9 +3271,11 @@ public class SqlBuilderFactory {
         final boolean emptyToNull;
         final String output;
         final boolean remove;
+        final String comment;
 
         ConvertRow(String field, String targetType, Integer length, Integer precision, String format,
-                   String trim, boolean emptyToNull, String output, boolean remove) {
+                   String trim, boolean emptyToNull, String output, boolean remove,
+                   String comment) {
             this.field = field;
             this.targetType = targetType;
             this.length = length;
@@ -3060,6 +3285,7 @@ public class SqlBuilderFactory {
             this.emptyToNull = emptyToNull;
             this.output = output;
             this.remove = remove;
+            this.comment = comment;
         }
     }
 
@@ -3085,7 +3311,8 @@ public class SqlBuilderFactory {
                     c.path("trim").asText("NONE").trim().toUpperCase(Locale.ROOT),
                     c.path("emptyToNull").asBoolean(false),
                     c.path("output").asText("").trim(),
-                    c.path("remove").asBoolean(false)));
+                    c.path("remove").asBoolean(false),
+                    c.path("comment").asText(null)));
         }
         return rows;
     }
@@ -3387,7 +3614,7 @@ public class SqlBuilderFactory {
             "DOUBLE", "DECIMAL", "BIGINT", "INT", "DATE", "DATETIME", "STRING"));
 
     private static final class CalculatorRow {
-        final String output;
+        String output;
         final String operation;
         final String fieldA;
         final String fieldB;
@@ -3399,10 +3626,11 @@ public class SqlBuilderFactory {
         final String returnType;
         final Integer length;
         final Integer precision;
+        final String comment;
 
         CalculatorRow(String output, String operation, String fieldA, String fieldB, String fieldC,
                       String argBType, String argCType, String literalB, String literalC,
-                      String returnType, Integer length, Integer precision) {
+                      String returnType, Integer length, Integer precision, String comment) {
             this.output = output;
             this.operation = operation;
             this.fieldA = fieldA;
@@ -3415,6 +3643,7 @@ public class SqlBuilderFactory {
             this.returnType = returnType;
             this.length = length;
             this.precision = precision;
+            this.comment = comment;
         }
     }
 
@@ -3442,7 +3671,8 @@ public class SqlBuilderFactory {
                     textOrNull(c.get("literalC")),
                     returnType,
                     intOrNull(c.get("length")),
-                    intOrNull(c.get("precision"))));
+                    intOrNull(c.get("precision")),
+                    c.path("comment").asText(null)));
         }
         return rows;
     }
@@ -3463,10 +3693,7 @@ public class SqlBuilderFactory {
 
     private static void validateCalculations(DagNode node, List<CalculatorRow> rows,
                                              List<OutputColumn> upCols) {
-        Set<String> outputs = new LinkedHashSet<>();
-        for (OutputColumn column : upCols) {
-            outputs.add(column.getName().toLowerCase(Locale.ROOT));
-        }
+        assignCalculatorOutputNames(node, rows, upCols);
         for (CalculatorRow row : rows) {
             CalcSpec spec = CALC_SPECS.get(row.operation);
             if (spec == null) {
@@ -3485,19 +3712,42 @@ public class SqlBuilderFactory {
                         row.literalC, false, false, upCols);
             }
             calculatorType(node, row, spec);
+        }
+    }
+
+    /**
+     * Calculator 输出列名：用户填写的先占位并校验重名；留空的按 1 基序号生成
+     * calc_&lt;index&gt;，与上游或已占用名冲突时追加 _2/_3…，结果稳定可复现。
+     */
+    private static void assignCalculatorOutputNames(DagNode node, List<CalculatorRow> rows,
+                                                    List<OutputColumn> upCols) {
+        Set<String> used = new LinkedHashSet<>();
+        for (OutputColumn column : upCols) {
+            used.add(column.getName().toLowerCase(Locale.ROOT));
+        }
+        for (CalculatorRow row : rows) {
+            if (row.output.isEmpty()) {
+                continue;
+            }
             String out;
             try {
                 out = Identifiers.requireField(row.output);
             } catch (BizException e) {
                 throw nodeError(node, "CALC_OUTPUT_INVALID",
-                        row.output.isEmpty()
-                                ? "Calculator 输出字段不能为空"
-                                : "Calculator 输出字段名不合法：" + row.output);
+                        "Calculator 输出字段名不合法：" + row.output);
             }
-            if (!outputs.add(out.toLowerCase(Locale.ROOT))) {
+            if (!used.add(out.toLowerCase(Locale.ROOT))) {
                 throw nodeError(node, "CALC_OUTPUT_DUPLICATE",
                         "Calculator 输出字段重名：" + out);
             }
+            row.output = out;
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            CalculatorRow row = rows.get(i);
+            if (!row.output.isEmpty()) {
+                continue;
+            }
+            row.output = uniqueColumnName("calc_" + (i + 1), used);
         }
     }
 
@@ -3782,14 +4032,16 @@ public class SqlBuilderFactory {
         final String returnType;
         final Integer length;
         final Integer precision;
+        final String comment;
 
         FormulaRow(String output, String expression, String returnType,
-                   Integer length, Integer precision) {
+                   Integer length, Integer precision, String comment) {
             this.output = output;
             this.expression = expression;
             this.returnType = returnType;
             this.length = length;
             this.precision = precision;
+            this.comment = comment;
         }
     }
 
@@ -3806,7 +4058,8 @@ public class SqlBuilderFactory {
                     f.path("expression").asText("").trim(),
                     returnType.isEmpty() ? "DOUBLE" : returnType,
                     intOrNull(f.get("length")),
-                    intOrNull(f.get("precision"))));
+                    intOrNull(f.get("precision")),
+                    f.path("comment").asText(null)));
         }
         return rows;
     }
@@ -4326,14 +4579,50 @@ public class SqlBuilderFactory {
         if (left == null && right == null) {
             return "*";
         }
+        List<OutputColumn> leftCols = left == null ? new ArrayList<>()
+                : outputColumns(left, dag, flowId, missing, 0);
+        List<OutputColumn> rightCols = right == null ? new ArrayList<>()
+                : outputColumns(right, dag, flowId, missing, 0);
+        List<String> names = naturalJoinNames(leftCols, rightCols);
         List<String> parts = new ArrayList<>();
-        if (left != null) {
-            parts.add(logicalProjection(left, la, dag, flowId, missing, q));
+        int index = 0;
+        for (OutputColumn c : leftCols) {
+            parts.add(Identifiers.ref(la, c.getName(), q) + " AS "
+                    + Identifiers.quote(names.get(index++), q));
         }
-        if (right != null) {
-            parts.add(logicalProjection(right, ra, dag, flowId, missing, q));
+        for (OutputColumn c : rightCols) {
+            parts.add(Identifiers.ref(ra, c.getName(), q) + " AS "
+                    + Identifiers.quote(names.get(index++), q));
         }
         return String.join(",\n  ", parts);
+    }
+
+    /**
+     * Join 自然输出列名：先左后右；右流与左侧同名（大小写不敏感）时加 b_ 前缀，
+     * 仍冲突则追加 _2/_3…。outputColumns 与 joinProjection 共用此规则。
+     */
+    private static List<String> naturalJoinNames(List<OutputColumn> leftCols,
+                                                 List<OutputColumn> rightCols) {
+        List<String> names = new ArrayList<>();
+        Set<String> used = new LinkedHashSet<>();
+        for (OutputColumn c : leftCols) {
+            names.add(uniqueColumnName(c.getName(), used));
+        }
+        for (OutputColumn c : rightCols) {
+            String base = used.contains(c.getName().toLowerCase(Locale.ROOT))
+                    ? "b_" + c.getName() : c.getName();
+            names.add(uniqueColumnName(base, used));
+        }
+        return names;
+    }
+
+    private static String uniqueColumnName(String base, Set<String> used) {
+        String name = base;
+        int suffix = 2;
+        while (!used.add(name.toLowerCase(Locale.ROOT))) {
+            name = base + "_" + suffix++;
+        }
+        return name;
     }
 
     // ------------------------------------------------------------- tables

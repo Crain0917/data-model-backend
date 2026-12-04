@@ -92,6 +92,43 @@ class SqlBuilderFactoryTest {
         assertTrue(result.getSql().contains("LIMIT 1000"), result.getSql());
     }
 
+    @Test
+    void outputColumnsCarryFieldCommentAndFallbackToName() throws Exception {
+        String fields = "{\"name\":\"order_id\",\"type\":\"BIGINT\",\"comment\":\"订单编号\"},"
+                + field("amt", "DECIMAL");
+        SqlBuildResult result = factory.build(
+                dag(nodesEdges(source("s1", 1, "orders", fields), "")), 101L, "s1");
+
+        assertEquals(2, result.getOutputColumns().size());
+        assertEquals("订单编号", result.getOutputColumns().get(0).getComment());
+        assertEquals("amt", result.getOutputColumns().get(1).getComment());
+    }
+
+    @Test
+    void filterCommentOverrideIsInheritedByDownstreamGroupBy() throws Exception {
+        String nodes = source("s1", 1, "orders", field("city", "VARCHAR") + "," + field("amt", "DECIMAL"))
+                + ",{\"id\":\"f1\",\"type\":\"filter\",\"data\":{\"config\":{"
+                + "\"alias\":\"a\",\"passthrough\":false,"
+                + "\"select\":["
+                + "{\"field\":\"city\",\"alias\":\"city\",\"keep\":true,\"comment\":\"城市\"},"
+                + "{\"field\":\"amt\",\"alias\":\"amt\",\"keep\":true,\"comment\":\"金额\"}],"
+                + "\"conditions\":[]}}}"
+                + ",{\"id\":\"g1\",\"type\":\"groupby\",\"data\":{\"config\":{"
+                + "\"alias\":\"g\",\"groupBy\":[{\"field\":\"city\",\"alias\":\"city\"}],"
+                + "\"aggregates\":[{\"fn\":\"SUM\",\"field\":\"amt\",\"alias\":\"total_amt\"}]}}}";
+        String edges = edge("e1", "s1", "f1", "in-0") + "," + edge("e2", "f1", "g1", "in-0");
+
+        SqlBuildResult filter = factory.build(dag(nodesEdges(nodes, edges)), 101L, "f1");
+        assertEquals("城市", filter.getOutputColumns().get(0).getComment());
+        assertEquals("金额", filter.getOutputColumns().get(1).getComment());
+
+        SqlBuildResult group = factory.build(dag(nodesEdges(nodes, edges)), 101L, "g1");
+        assertEquals("城市", group.getOutputColumns().get(0).getComment());
+        assertEquals("total_amt", group.getOutputColumns().get(1).getComment());
+        assertTrue(group.getSql().contains("`g`.`city`"), group.getSql());
+        assertTrue(group.getSql().contains("AS `total_amt`"), group.getSql());
+    }
+
     // ------------------------------------------------------------- Join
 
     @Test
@@ -112,6 +149,71 @@ class SqlBuilderFactoryTest {
         assertTrue(result.getSql().contains("ON `a`.`uid` = `b`.`id`"), result.getSql());
         assertTrue(result.getSql().contains("`a`.`uid` AS `uid`"), result.getSql());
         assertTrue(result.getSql().contains("`b`.`name` AS `user_name`"), result.getSql());
+    }
+
+    private String joinDag(String projectionJson) {
+        String nodes = source("s1", 1, "orders",
+                field("id", "BIGINT") + "," + field("city", "VARCHAR")) + ","
+                + source("s2", 2, "users",
+                field("uid", "INT") + "," + field("city", "VARCHAR") + ","
+                + field("name", "VARCHAR")) + ","
+                + "{\"id\":\"j1\",\"type\":\"join\",\"data\":{\"config\":{"
+                + "\"leftAlias\":\"a\",\"rightAlias\":\"b\",\"joinType\":\"LEFT\","
+                + "\"keys\":[{\"left\":\"id\",\"right\":\"uid\"}]"
+                + (projectionJson == null ? "" : ",\"projection\":" + projectionJson)
+                + "}}}";
+        String edges = edge("e2", "s2", "j1", "in-1") + "," + edge("e1", "s1", "j1", "in-0");
+        return nodesEdges(nodes, edges);
+    }
+
+    @Test
+    void joinWithoutProjectionEmitsNaturalColumnsAndRenamesRightDuplicates() throws Exception {
+        SqlBuildResult result = factory.build(dag(joinDag(null)), 101L, "j1");
+        String sql = result.getSql();
+
+        assertTrue(sql.contains("`a`.`id` AS `id`"), sql);
+        assertTrue(sql.contains("`a`.`city` AS `city`"), sql);
+        assertTrue(sql.contains("`b`.`uid` AS `uid`"), sql);
+        assertTrue(sql.contains("`b`.`city` AS `b_city`"), sql);
+        assertTrue(sql.contains("`b`.`name` AS `name`"), sql);
+
+        assertEquals(5, result.getOutputColumns().size());
+        assertEquals("id", result.getOutputColumns().get(0).getName());
+        assertEquals("BIGINT", result.getOutputColumns().get(0).getDorisType());
+        assertEquals("city", result.getOutputColumns().get(1).getName());
+        assertEquals("uid", result.getOutputColumns().get(2).getName());
+        assertEquals("INT", result.getOutputColumns().get(2).getDorisType());
+        assertEquals("b_city", result.getOutputColumns().get(3).getName());
+        assertEquals("STRING", result.getOutputColumns().get(3).getDorisType());
+        assertEquals("name", result.getOutputColumns().get(4).getName());
+    }
+
+    @Test
+    void joinWithAllKeepFalseFallsBackToNaturalColumns() throws Exception {
+        SqlBuildResult result = factory.build(dag(joinDag("["
+                + "{\"side\":\"a\",\"field\":\"id\",\"alias\":\"id\",\"keep\":false},"
+                + "{\"side\":\"b\",\"field\":\"city\",\"alias\":\"city\",\"keep\":false}]")),
+                101L, "j1");
+
+        assertTrue(result.getSql().contains("`a`.`id` AS `id`"), result.getSql());
+        assertTrue(result.getSql().contains("`b`.`city` AS `b_city`"), result.getSql());
+        assertEquals(5, result.getOutputColumns().size());
+        assertEquals("b_city", result.getOutputColumns().get(3).getName());
+    }
+
+    @Test
+    void joinNaturalColumnsDeduplicatePrefixedNameAgainstLeft() throws Exception {
+        String nodes = source("s1", 1, "orders",
+                field("city", "VARCHAR") + "," + field("b_city", "VARCHAR")) + ","
+                + source("s2", 2, "users", field("city", "VARCHAR")) + ","
+                + "{\"id\":\"j1\",\"type\":\"join\",\"data\":{\"config\":{"
+                + "\"leftAlias\":\"a\",\"rightAlias\":\"b\","
+                + "\"keys\":[{\"left\":\"city\",\"right\":\"city\"}]}}}";
+        String edges = edge("e1", "s1", "j1", "in-0") + "," + edge("e2", "s2", "j1", "in-1");
+        SqlBuildResult result = factory.build(dag(nodesEdges(nodes, edges)), 101L, "j1");
+
+        assertTrue(result.getSql().contains("`b`.`city` AS `b_city_2`"), result.getSql());
+        assertEquals("b_city_2", result.getOutputColumns().get(2).getName());
     }
 
     // ------------------------------------------------------------ Union
@@ -413,6 +515,52 @@ class SqlBuilderFactoryTest {
     }
 
     @Test
+    void calculatorGeneratesStableNameForEmptyOutput() throws Exception {
+        String calculations = "{\"output\":\"\",\"operation\":\"ADD\",\"fieldA\":\"a\","
+                + "\"fieldB\":\"b\",\"comment\":\"\"}";
+        SqlBuildResult first = factory.build(calculatorDag(calculations), 101L, "k1");
+        SqlBuildResult second = factory.build(calculatorDag(calculations), 101L, "k1");
+
+        assertTrue(first.getSql().contains(
+                "CAST(`a`.`a` + `a`.`b` AS DOUBLE) AS `calc_1`"), first.getSql());
+        assertEquals("calc_1", first.getOutputColumns().get(6).getName());
+        assertEquals("calc_1", second.getOutputColumns().get(6).getName());
+        // 自动生成的物理名不能当作展示名写进 comment。
+        assertTrue(first.getOutputColumns().get(6).getComment() == null
+                || first.getOutputColumns().get(6).getComment().isEmpty());
+    }
+
+    @Test
+    void calculatorGeneratedNamesAvoidExplicitAndUpstreamNames() throws Exception {
+        String calculations = ""
+                + "{\"output\":\"\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"b\"},"
+                + "{\"output\":\"calc_1\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"c\"},"
+                + "{\"output\":\"\",\"operation\":\"ADD\",\"fieldA\":\"b\",\"fieldB\":\"c\"}";
+        SqlBuildResult result = factory.build(calculatorDag(calculations), 101L, "k1");
+
+        assertEquals("calc_1_2", result.getOutputColumns().get(6).getName());
+        assertEquals("calc_1", result.getOutputColumns().get(7).getName());
+        assertEquals("calc_3", result.getOutputColumns().get(8).getName());
+        assertTrue(result.getSql().contains("AS `calc_1_2`"), result.getSql());
+        assertTrue(result.getSql().contains("AS `calc_1`"), result.getSql());
+        assertTrue(result.getSql().contains("AS `calc_3`"), result.getSql());
+    }
+
+    @Test
+    void calculatorKeepsUserCommentAndDoesNotPolluteGeneratedComment() throws Exception {
+        String calculations = ""
+                + "{\"output\":\"total\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"b\","
+                + "\"comment\":\"合计\"},"
+                + "{\"output\":\"\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"c\"}";
+        SqlBuildResult result = factory.build(calculatorDag(calculations), 101L, "k1");
+
+        assertEquals("合计", result.getOutputColumns().get(6).getComment());
+        assertEquals("calc_2", result.getOutputColumns().get(7).getName());
+        assertTrue(result.getOutputColumns().get(7).getComment() == null
+                || result.getOutputColumns().get(7).getComment().isEmpty());
+    }
+
+    @Test
     void calculatorRejectsInvalidConfigurations() throws Exception {
         String[][] cases = {
                 {"{\"output\":\"x\",\"operation\":\"POW\",\"fieldA\":\"a\",\"fieldB\":\"b\"}",
@@ -426,8 +574,6 @@ class SqlBuilderFactoryTest {
                 {"{\"output\":\"x\",\"operation\":\"ADD\",\"fieldA\":\"nope\",\"fieldB\":\"b\"}",
                         "CALC_FIELD_UNKNOWN"},
                 {"{\"output\":\"bad`x\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"b\"}",
-                        "CALC_OUTPUT_INVALID"},
-                {"{\"output\":\"\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"b\"}",
                         "CALC_OUTPUT_INVALID"},
                 {"{\"output\":\"x\",\"operation\":\"ADD\",\"fieldA\":\"a\",\"fieldB\":\"b\","
                         + "\"returnType\":\"FLOAT\"}", "CALC_OUTPUT_INVALID"},
@@ -798,6 +944,53 @@ class SqlBuilderFactoryTest {
     }
 
     @Test
+    void replaceNullMatchesEmptyStringOnly() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_null", "r1", "{"
+                + "\"alias\":\"a\",\"rules\":[{\"field\":\"city\",\"strategy\":\"VALUE\","
+                + "\"value\":\"unknown\",\"match\":\"EMPTY\"}]}"), 101L, "r1");
+        assertTrue(result.getSql().contains("CASE WHEN `a`.`city` IS NULL THEN NULL WHEN "
+                + "`a`.`city` = '' THEN 'unknown' ELSE `a`.`city` END AS `city`"),
+                result.getSql());
+        assertEquals("VARCHAR(64)", result.getOutputColumns().get(2).getDorisType());
+    }
+
+    @Test
+    void replaceNullMatchesBothNullAndEmptyString() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_null", "r1", "{"
+                + "\"alias\":\"a\",\"rules\":[{\"field\":\"note\",\"strategy\":\"VALUE\","
+                + "\"value\":\"n/a\",\"match\":\"BOTH\"}]}"), 101L, "r1");
+        assertTrue(result.getSql().contains("CASE WHEN `a`.`note` IS NULL OR `a`.`note` = '' "
+                + "THEN 'n/a' ELSE `a`.`note` END AS `note`"), result.getSql());
+    }
+
+    @Test
+    void replaceNullDefaultMatchIsNull() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_null", "r1", "{"
+                + "\"alias\":\"a\",\"rules\":[{\"field\":\"city\",\"strategy\":\"VALUE\","
+                + "\"value\":\"unknown\"}]}"), 101L, "r1");
+        assertTrue(result.getSql().contains("COALESCE(`a`.`city`, 'unknown') AS `city`"),
+                result.getSql());
+    }
+
+    @Test
+    void replaceNullRejectsInvalidMatchCombinations() throws Exception {
+        String[][] cases = {
+                {"{\"alias\":\"a\",\"rules\":[{\"field\":\"city\",\"strategy\":\"VALUE\","
+                        + "\"value\":\"x\",\"match\":\"FOO\"}]}", "REPLACE_MATCH_INVALID"},
+                {"{\"alias\":\"a\",\"rules\":[{\"field\":\"amount\",\"strategy\":\"MAX\","
+                        + "\"match\":\"EMPTY\"}]}", "REPLACE_MATCH_UNSUPPORTED"},
+                {"{\"alias\":\"a\",\"rules\":[{\"field\":\"amount\",\"strategy\":\"MAX\","
+                        + "\"match\":\"BOTH\"}]}", "REPLACE_MATCH_UNSUPPORTED"},
+        };
+        for (String[] c : cases) {
+            BizException e = assertThrows(BizException.class,
+                    () -> factory.build(opsDag("replace_null", "r1", c[0]), 101L, "r1"), c[0]);
+            assertEquals(4000, e.getErrorCode().getCode(), c[0]);
+            assertEquals(c[1], reason(e), c[0] + " -> " + e.getMessage());
+        }
+    }
+
+    @Test
     void replaceNullSupportsMedianAndMode() throws Exception {
         SqlBuildResult result = factory.build(opsDag("replace_null", "r1", "{"
                 + "\"alias\":\"a\",\"rules\":["
@@ -937,6 +1130,42 @@ class SqlBuilderFactoryTest {
         assertEquals("BIGINT", result.getOutputColumns().get(6).getDorisType());
         assertEquals("rn", result.getOutputColumns().get(7).getName());
         assertEquals("BIGINT", result.getOutputColumns().get(7).getDorisType());
+    }
+
+    @Test
+    void sortRowsSequenceAndGroupCommentsPropagateToOutputColumns() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("sort_rows", "o1", "{"
+                + "\"alias\":\"a\",\"sequenceEnabled\":true,\"sequenceOutput\":\"seq_no\","
+                + "\"sequenceComment\":\"顺序号\","
+                + "\"simpleEnabled\":true,\"keys\":[{\"field\":\"city\",\"direction\":\"ASC\"}],"
+                + "\"groupEnabled\":true,\"partitionBy\":[\"uid\"],"
+                + "\"groupOrderBy\":[{\"field\":\"amount\",\"direction\":\"DESC\"}],"
+                + "\"groupFunction\":\"RANK\",\"groupOutput\":\"rn\","
+                + "\"groupComment\":\"组内名次\"}"), 101L, "o1");
+
+        int size = result.getOutputColumns().size();
+        OutputColumn seq = result.getOutputColumns().get(size - 2);
+        OutputColumn group = result.getOutputColumns().get(size - 1);
+        assertEquals("seq_no", seq.getName());
+        assertEquals("顺序号", seq.getComment());
+        assertEquals("rn", group.getName());
+        assertEquals("组内名次", group.getComment());
+    }
+
+    @Test
+    void sortRowsBlankCommentsFallBackToPhysicalNames() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("sort_rows", "o1", "{"
+                + "\"alias\":\"a\",\"sequenceEnabled\":true,\"sequenceOutput\":\"seq_no\","
+                + "\"sequenceComment\":\"   \","
+                + "\"simpleEnabled\":true,\"keys\":[{\"field\":\"city\",\"direction\":\"ASC\"}],"
+                + "\"groupEnabled\":true,\"partitionBy\":[\"uid\"],"
+                + "\"groupOrderBy\":[{\"field\":\"amount\",\"direction\":\"DESC\"}],"
+                + "\"groupFunction\":\"RANK\",\"groupOutput\":\"rn\","
+                + "\"groupComment\":\"\"}"), 101L, "o1");
+
+        int size = result.getOutputColumns().size();
+        assertEquals("seq_no", result.getOutputColumns().get(size - 2).getComment());
+        assertEquals("rn", result.getOutputColumns().get(size - 1).getComment());
     }
 
     @Test
@@ -1102,6 +1331,33 @@ class SqlBuilderFactoryTest {
     }
 
     @Test
+    void splitFieldsGeneratesStableNamesForEmptyOutputs() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("split_fields", "p1", "{"
+                + "\"alias\":\"a\",\"field\":\"path\",\"delimiter\":\"/\","
+                + "\"parts\":[{\"index\":1,\"output\":\"\"},"
+                + "{\"index\":2,\"output\":\"\"}]}"), 101L, "p1");
+        String sql = result.getSql();
+        assertTrue(sql.contains("AS `split_1`"), sql);
+        assertTrue(sql.contains("AS `split_2`"), sql);
+        assertEquals(8, result.getOutputColumns().size());
+        assertEquals("split_1", result.getOutputColumns().get(6).getName());
+        assertEquals("split_2", result.getOutputColumns().get(7).getName());
+    }
+
+    @Test
+    void splitFieldsGeneratedNamesAvoidTakenColumns() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("split_fields", "p1", "{"
+                + "\"alias\":\"a\",\"field\":\"path\",\"delimiter\":\"/\","
+                + "\"parts\":[{\"index\":1,\"output\":\"split_2\"},"
+                + "{\"index\":2,\"output\":\"\"}]}"), 101L, "p1");
+        String sql = result.getSql();
+        assertTrue(sql.contains("AS `split_2`"), sql);
+        assertTrue(sql.contains("AS `split_2_2`"), sql);
+        assertEquals("split_2", result.getOutputColumns().get(6).getName());
+        assertEquals("split_2_2", result.getOutputColumns().get(7).getName());
+    }
+
+    @Test
     void splitFieldsRejectsInvalidConfigurations() throws Exception {
         String[][] cases = {
                 {"{\"alias\":\"a\",\"field\":\"path\",\"delimiter\":\"\","
@@ -1164,12 +1420,37 @@ class SqlBuilderFactoryTest {
     }
 
     @Test
+    void splitRowsAppendModeGeneratesNameForEmptyOutput() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("split_fields_to_rows", "x1", "{"
+                + "\"alias\":\"a\",\"field\":\"tags\",\"delimiter\":\",\","
+                + "\"appendAsNewColumn\":true,\"output\":\"\","
+                + "\"keepOriginal\":true,\"trim\":true}"), 101L, "x1");
+        String sql = result.getSql();
+        assertTrue(sql.contains("`a`.`tags`,"), sql);
+        assertTrue(sql.contains("TRIM(`__dm_val`) AS `split_rows`"), sql);
+        assertEquals(7, result.getOutputColumns().size());
+        assertEquals("split_rows", result.getOutputColumns().get(6).getName());
+        assertEquals("STRING", result.getOutputColumns().get(6).getDorisType());
+    }
+
+    @Test
+    void splitRowsWithoutAppendFlagAndEmptyOutputExplodesInPlace() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("split_fields_to_rows", "x1", "{"
+                + "\"alias\":\"a\",\"field\":\"tags\",\"delimiter\":\",\","
+                + "\"output\":\"\",\"keepOriginal\":true,\"trim\":true}"), 101L, "x1");
+        String sql = result.getSql();
+        assertTrue(sql.contains("TRIM(`__dm_val`) AS `tags`"), sql);
+        assertTrue(!sql.contains("`a`.`tags`,\n"), sql);
+        assertEquals(6, result.getOutputColumns().size());
+        assertEquals("tags", result.getOutputColumns().get(4).getName());
+        assertEquals("STRING", result.getOutputColumns().get(4).getDorisType());
+    }
+
+    @Test
     void splitRowsRejectsInvalidConfigurations() throws Exception {
         String[][] cases = {
                 {"{\"alias\":\"a\",\"field\":\"tags\",\"delimiter\":\"\","
                         + "\"output\":\"tag\"}", "SPLIT_DELIMITER_EMPTY"},
-                {"{\"alias\":\"a\",\"field\":\"tags\",\"delimiter\":\",\","
-                        + "\"output\":\"\"}", "SPLIT_OUTPUT_EMPTY"},
                 {"{\"alias\":\"a\",\"field\":\"tags\",\"delimiter\":\",\","
                         + "\"output\":\"uid\"}", "SPLIT_OUTPUT_DUPLICATE"},
                 {"{\"alias\":\"a\",\"field\":\"tags\",\"delimiter\":\",\","
@@ -1619,6 +1900,57 @@ class SqlBuilderFactoryTest {
         String sql = result.getSql();
         assertTrue(sql.contains("'it''s\\\\path%_'"), sql);
         assertTrue(sql.contains("'x''y\\\\z'"), sql);
+    }
+
+    @Test
+    void replaceInStringAppliesMultipleLiteralRulesInOrder() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_in_string", "rs1", "{"
+                + "\"alias\":\"a\",\"field\":\"city\",\"output\":\"\","
+                + "\"rules\":[{\"search\":\"a\",\"replacement\":\"b\"},"
+                + "{\"search\":\"b\",\"replacement\":\"c\"}]}"), 101L, "rs1");
+        String sql = result.getSql();
+
+        assertTrue(sql.contains("REPLACE(`a`.`city`, 'a', 'b')"), sql);
+        assertTrue(sql.contains("REPLACE(CASE WHEN `a`.`city` IS NULL THEN NULL ELSE "
+                + "REPLACE(`a`.`city`, 'a', 'b') END, 'b', 'c')"), sql);
+        assertEquals(6, result.getOutputColumns().size());
+        assertEquals("city", result.getOutputColumns().get(2).getName());
+    }
+
+    @Test
+    void replaceInStringSupportsLiteralAndRegexRulesTogether() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_in_string", "rs1", "{"
+                + "\"alias\":\"a\",\"field\":\"note\",\"output\":\"note2\","
+                + "\"rules\":[{\"search\":\"x\",\"replacement\":\"y\"},"
+                + "{\"search\":\"(\\\\d+)\",\"replacement\":\"$1-\",\"useRegex\":true}]}"),
+                101L, "rs1");
+        String sql = result.getSql();
+
+        assertTrue(sql.contains("REPLACE(`a`.`note`, 'x', 'y')"), sql);
+        assertTrue(sql.contains("REGEXP_REPLACE(CASE WHEN `a`.`note` IS NULL THEN NULL ELSE "
+                + "REPLACE(`a`.`note`, 'x', 'y') END, '(\\\\d+)', '\\\\1-')"), sql);
+        assertEquals(7, result.getOutputColumns().size());
+        assertEquals("note2", result.getOutputColumns().get(6).getName());
+        assertEquals("STRING", result.getOutputColumns().get(6).getDorisType());
+    }
+
+    @Test
+    void replaceInStringIgnoresEmptySearchRuleWhenAnotherRuleExists() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_in_string", "rs1", "{"
+                + "\"alias\":\"a\",\"field\":\"city\",\"output\":\"\","
+                + "\"rules\":[{\"search\":\"\",\"replacement\":\"z\"},"
+                + "{\"search\":\"a\",\"replacement\":\"b\"}]}"), 101L, "rs1");
+        assertTrue(result.getSql().contains("REPLACE(`a`.`city`, 'a', 'b')"), result.getSql());
+        assertFalse(result.getSql().contains("'z'"), result.getSql());
+    }
+
+    @Test
+    void replaceInStringOldSingleRuleConfigStillWorks() throws Exception {
+        SqlBuildResult result = factory.build(opsDag("replace_in_string", "rs1", "{"
+                + "\"alias\":\"a\",\"field\":\"city\",\"output\":\"\","
+                + "\"search\":\"a\",\"replacement\":\"b\"}"), 101L, "rs1");
+        assertTrue(result.getSql().contains("REPLACE(`a`.`city`, 'a', 'b')"), result.getSql());
+        assertEquals(6, result.getOutputColumns().size());
     }
 
     @Test

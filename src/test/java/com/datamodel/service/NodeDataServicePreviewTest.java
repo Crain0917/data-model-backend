@@ -205,9 +205,62 @@ class NodeDataServicePreviewTest {
     }
 
     @Test
+    void previewFillsSortRowsSequenceAndRankComments() throws Exception {
+        when(meta.getColumnLabel(1)).thenReturn("seq_no");
+        when(meta.getColumnLabel(2)).thenReturn("rn");
+        when(meta.getColumnTypeName(1)).thenReturn("BIGINT");
+        when(meta.getColumnTypeName(2)).thenReturn("BIGINT");
+        when(resultSet.getObject(1)).thenReturn(1L);
+        when(resultSet.getObject(2)).thenReturn(1L);
+
+        NodeDataPreviewResponse response = service.preview(FLOW_ID, "f1",
+                request(sortRowsDagJson(), 50));
+
+        assertEquals(2, response.getColumns().size());
+        assertEquals("seq_no", response.getColumns().get(0).getName());
+        assertEquals("顺序号", response.getColumns().get(0).getComment());
+        assertEquals("rn", response.getColumns().get(1).getName());
+        assertEquals("组内名次", response.getColumns().get(1).getComment());
+    }
+
+    @Test
+    void previewKeepsGeneratedCalculatorColumnCommentEmpty() throws Exception {
+        when(meta.getColumnCount()).thenReturn(3);
+        when(meta.getColumnLabel(3)).thenReturn("calc_1");
+        when(meta.getColumnTypeName(3)).thenReturn("DOUBLE");
+
+        NodeDataPreviewResponse response = service.preview(FLOW_ID, "c1",
+                request(calculatorDagJson(), 50));
+
+        assertEquals(3, response.getColumns().size());
+        assertEquals("calc_1", response.getColumns().get(2).getName());
+        assertEquals("", response.getColumns().get(2).getComment());
+        assertEquals("city", response.getColumns().get(0).getComment());
+    }
+
+    @Test
     void limitIsPushedDownThroughWrapper() {
         assertEquals("SELECT * FROM (\nSELECT 1\n) AS `dm_preview` LIMIT 7",
                 NodeDataService.limitWrapperSql("SELECT 1", 7));
+    }
+
+    @Test
+    void sortRowsPreviewSqlKeepsOrderByAtTopLevel() {
+        assertEquals("SELECT 1\nORDER BY x DESC\nLIMIT 7",
+                NodeDataService.sortRowsPreviewSql("SELECT 1\nORDER BY x DESC", 7));
+    }
+
+    @Test
+    void sortRowsPreviewIsNotWrappedSoDescOrderSurvives() throws Exception {
+        service.preview(FLOW_ID, "f1", request(sortRowsDescDagJson(), 50));
+
+        org.mockito.ArgumentCaptor<String> sql =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        String executed = sql.getValue();
+        assertFalse(executed.startsWith("SELECT * FROM ("), executed);
+        assertTrue(executed.contains("ORDER BY `a`.`city` DESC"), executed);
+        assertTrue(executed.endsWith("\nLIMIT 50"), executed);
     }
 
     private NodeDataPreviewRequest request(String dagJson, Integer limit) throws Exception {
@@ -227,6 +280,27 @@ class NodeDataServicePreviewTest {
                 + "\"targetHandle\":\"in-0\"}]}";
     }
 
+    private String sortRowsDagJson() {
+        return "{\"nodes\":[" + sourceNode() + ",{\"id\":\"f1\",\"type\":\"sort_rows\","
+                + "\"data\":{\"config\":{\"alias\":\"a\",\"sequenceEnabled\":true,"
+                + "\"sequenceOutput\":\"seq_no\",\"sequenceComment\":\"顺序号\","
+                + "\"simpleEnabled\":true,\"keys\":[{\"field\":\"city\","
+                + "\"direction\":\"ASC\"}],\"groupEnabled\":true,"
+                + "\"partitionBy\":[\"city\"],\"groupOrderBy\":[{\"field\":\"cnt\","
+                + "\"direction\":\"DESC\"}],\"groupFunction\":\"RANK\","
+                + "\"groupOutput\":\"rn\",\"groupComment\":\"组内名次\"}}}],"
+                + "\"edges\":[{\"id\":\"e1\",\"source\":\"s1\",\"target\":\"f1\","
+                + "\"targetHandle\":\"in-0\"}]}";
+    }
+
+    private String sortRowsDescDagJson() {
+        return "{\"nodes\":[" + sourceNode() + ",{\"id\":\"f1\",\"type\":\"sort_rows\","
+                + "\"data\":{\"config\":{\"alias\":\"a\",\"simpleEnabled\":true,"
+                + "\"keys\":[{\"field\":\"city\",\"direction\":\"DESC\"}]}}}],"
+                + "\"edges\":[{\"id\":\"e1\",\"source\":\"s1\",\"target\":\"f1\","
+                + "\"targetHandle\":\"in-0\"}]}";
+    }
+
     private String sinkDagJson(String city, int innerLimit) {
         return "{\"nodes\":[" + sourceNode() + ",{\"id\":\"f1\",\"type\":\"filter\","
                 + "\"data\":{\"config\":{\"alias\":\"a\",\"passthrough\":true,"
@@ -238,6 +312,15 @@ class NodeDataServicePreviewTest {
                 + "\"edges\":[{\"id\":\"e1\",\"source\":\"s1\",\"target\":\"f1\","
                 + "\"targetHandle\":\"in-0\"},{\"id\":\"e2\",\"source\":\"f1\","
                 + "\"target\":\"k1\",\"targetHandle\":\"in-0\"}]}";
+    }
+
+    private String calculatorDagJson() {
+        return "{\"nodes\":[" + sourceNode() + ",{\"id\":\"c1\",\"type\":\"calculator\","
+                + "\"data\":{\"config\":{\"alias\":\"a\",\"calculations\":["
+                + "{\"output\":\"\",\"operation\":\"ADD\",\"fieldA\":\"cnt\","
+                + "\"fieldB\":\"cnt\",\"comment\":\"\"}]}}}],"
+                + "\"edges\":[{\"id\":\"e1\",\"source\":\"s1\",\"target\":\"c1\","
+                + "\"targetHandle\":\"in-0\"}]}";
     }
 
     private String sourceNode() {
