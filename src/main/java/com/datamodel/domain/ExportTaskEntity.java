@@ -19,7 +19,7 @@ public class ExportTaskEntity {
     private String nodeName;
     private String tableName;
     private String format;
-    @TableField("`separator`")
+    @TableField("separator")
     private String separator;
     private String exportSql;
     private String status;

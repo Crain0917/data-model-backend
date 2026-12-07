@@ -19,64 +19,67 @@ public class RegistryTableInitializer implements ApplicationRunner {
 
     private static final String REGISTRY_DDL =
             "CREATE TABLE IF NOT EXISTS data_model_table_registry ("
-                    + "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
-                    + "doris_table VARCHAR(64) NOT NULL,"
-                    + "kind VARCHAR(8) NOT NULL,"
+                    + "id BIGINT IDENTITY(1,1) NOT NULL,"
+                    + "doris_table VARCHAR(64 CHAR) NOT NULL,"
+                    + "kind VARCHAR(8 CHAR) NOT NULL,"
                     + "flow_id BIGINT NULL,"
-                    + "node_id VARCHAR(64) NULL,"
+                    + "node_id VARCHAR(64 CHAR) NULL,"
                     + "ds_id BIGINT NULL,"
-                    + "src_table VARCHAR(128) NULL,"
-                    + "schema_fingerprint VARCHAR(64) NULL,"
-                    + "key_cols VARCHAR(255) NULL,"
+                    + "src_table VARCHAR(128 CHAR) NULL,"
+                    + "schema_fingerprint VARCHAR(64 CHAR) NULL,"
+                    + "key_cols VARCHAR(255 CHAR) NULL,"
                     + "row_count BIGINT NOT NULL DEFAULT 0,"
                     + "byte_size BIGINT NOT NULL DEFAULT 0,"
-                    + "status VARCHAR(16) NOT NULL DEFAULT 'READY',"
-                    + "create_time DATETIME NOT NULL,"
-                    + "update_time DATETIME NOT NULL,"
-                    + "UNIQUE (doris_table)"
+                    + "status VARCHAR(16 CHAR) NOT NULL DEFAULT 'READY',"
+                    + "create_time DATETIME(0) NOT NULL,"
+                    + "update_time DATETIME(0) NOT NULL,"
+                    + "CONSTRAINT pk_table_registry PRIMARY KEY (id),"
+                    + "CONSTRAINT uk_table_registry UNIQUE (doris_table)"
                     + ")";
 
     private static final String SYNC_LOG_DDL =
             "CREATE TABLE IF NOT EXISTS data_model_sync_log ("
-                    + "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
-                    + "doris_table VARCHAR(64) NOT NULL,"
-                    + "label VARCHAR(128) NULL,"
+                    + "id BIGINT IDENTITY(1,1) NOT NULL,"
+                    + "doris_table VARCHAR(64 CHAR) NOT NULL,"
+                    + "label VARCHAR(128 CHAR) NULL,"
                     + "attempt INT NOT NULL DEFAULT 1,"
-                    + "status VARCHAR(16) NOT NULL,"
+                    + "status VARCHAR(16 CHAR) NOT NULL,"
                     + "row_count BIGINT NOT NULL DEFAULT 0,"
-                    + "err_msg TEXT NULL,"
+                    + "err_msg CLOB NULL,"
                     + "cost_ms BIGINT NOT NULL DEFAULT 0,"
-                    + "create_time DATETIME NOT NULL"
+                    + "create_time DATETIME(0) NOT NULL,"
+                    + "CONSTRAINT pk_sync_log PRIMARY KEY (id)"
                     + ")";
 
     private static final String SINK_WATERMARK_DDL =
             "CREATE TABLE IF NOT EXISTS data_model_sink_watermark ("
-                    + "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                    + "id BIGINT IDENTITY(1,1) NOT NULL,"
                     + "flow_id BIGINT NOT NULL,"
-                    + "node_id VARCHAR(64) NOT NULL,"
-                    + "target_key VARCHAR(200) NOT NULL,"
-                    + "watermark_column VARCHAR(64) NULL,"
-                    + "`last_value` VARCHAR(512) NULL,"
-                    + "last_value_type VARCHAR(32) NULL,"
+                    + "node_id VARCHAR(64 CHAR) NOT NULL,"
+                    + "target_key VARCHAR(200 CHAR) NOT NULL,"
+                    + "watermark_column VARCHAR(64 CHAR) NULL,"
+                    + "last_value VARCHAR(512 CHAR) NULL,"
+                    + "last_value_type VARCHAR(32 CHAR) NULL,"
                     + "last_rowid BIGINT NULL,"
                     + "committed_rows BIGINT NOT NULL DEFAULT 0,"
-                    + "create_time DATETIME NOT NULL,"
-                    + "update_time DATETIME NOT NULL,"
-                    + "UNIQUE (flow_id, node_id, target_key)"
+                    + "create_time DATETIME(0) NOT NULL,"
+                    + "update_time DATETIME(0) NOT NULL,"
+                    + "CONSTRAINT pk_sink_watermark PRIMARY KEY (id),"
+                    + "CONSTRAINT uk_sink_watermark UNIQUE (flow_id, node_id, target_key)"
                     + ")";
 
-    /** api_key_enc 用 TEXT：4096 字符 Key 的密文约 5.5KB，VARCHAR(1024) 不够。 */
+    /** api_key_enc 用 CLOB：4096 字符 Key 的密文约 5.5KB，VARCHAR(1024) 不够。 */
     private static final String LLM_CREDENTIAL_DDL =
             "CREATE TABLE IF NOT EXISTS data_model_llm_credential ("
-                    + "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
+                    + "id BIGINT IDENTITY(1,1) NOT NULL,"
                     + "flow_id BIGINT NOT NULL,"
-                    + "node_id VARCHAR(64) NOT NULL,"
-                    + "api_key_enc TEXT NOT NULL,"
-                    + "key_mask VARCHAR(64) NOT NULL,"
-                    + "create_time DATETIME NOT NULL,"
-                    + "update_time DATETIME NOT NULL,"
-                    + "UNIQUE KEY uk_llm_credential (flow_id, node_id),"
-                    + "KEY idx_llm_credential_flow (flow_id)"
+                    + "node_id VARCHAR(64 CHAR) NOT NULL,"
+                    + "api_key_enc CLOB NOT NULL,"
+                    + "key_mask VARCHAR(64 CHAR) NOT NULL,"
+                    + "create_time DATETIME(0) NOT NULL,"
+                    + "update_time DATETIME(0) NOT NULL,"
+                    + "CONSTRAINT pk_llm_credential PRIMARY KEY (id),"
+                    + "CONSTRAINT uk_llm_credential UNIQUE (flow_id, node_id)"
                     + ")";
 
     private final JdbcTemplate jdbcTemplate;
@@ -103,7 +106,7 @@ public class RegistryTableInitializer implements ApplicationRunner {
             jdbcTemplate.execute(ddl);
             log.info("协调元数据表就绪：{}", name);
         } catch (Exception e) {
-            log.warn("创建协调元数据表 {} 失败（不影响同步，可运维手工执行 docs/schema-m3.sql）：{}",
+            log.warn("创建协调元数据表 {} 失败（不影响同步，可运维手工执行 项目管理/架构/schema-dm.sql）：{}",
                     name, e.getMessage());
         }
     }

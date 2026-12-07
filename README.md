@@ -2,9 +2,9 @@
 
 Spring Boot 单体后端。已完成 **M1 数据源域**（CRUD、连通性测试、表/字段元数据查询）与 **M3 编排与物理化**（任务 CRUD、DAG 校验、节点 SQL 预览、MySQL/Doris/DM8 → Doris 类型映射、Stream Load 同步与中间表物化）。WebSocket 进度推送尚未实现，前端通过轮询执行记录获取状态。
 
-- 元数据库：MySQL 8+（生产使用服务器 `data_model` 库）
+- 元数据库：达梦 DM8（生产使用服务器 `data_model` schema，端口 `25236`）
 - 计算库：Doris（MySQL 协议，默认 9030）
-- 支持的数据源：`MYSQL`、`DORIS`、`DM8`
+- 支持的数据源：`MYSQL`、`DORIS`、`DM8`（业务数据源仍可连 MySQL/Doris）
 
 ## 1. 技术栈与依赖
 
@@ -13,8 +13,8 @@ Spring Boot 单体后端。已完成 **M1 数据源域**（CRUD、连通性测�
 | JDK | 21 | 编译与运行（已在 Temurin 21.0.13 验证） |
 | Spring Boot | 3.5.7 | Web / Validation |
 | MyBatis-Plus | 3.5.12 | 元数据 CRUD（`mybatis-plus-spring-boot3-starter`） |
-| MySQL Connector/J | 8.0.33 | MySQL、Doris（`com.mysql:mysql-connector-j`） |
-| DmJdbcDriver18 | 8.1.3.62 | 达梦 DM8 |
+| MySQL Connector/J | 8.0.33 | 业务数据源 MySQL、Doris（`com.mysql:mysql-connector-j`） |
+| DmJdbcDriver18 | 8.1.3.62 | 元数据库达梦 DM8、DM8 数据源 |
 | H2 | 2.2.224 | 仅 `local` 配置自测 |
 | Maven | 3.6+ | 构建 |
 
@@ -53,16 +53,16 @@ data-model-backend/
 
 ## 3. 环境变量
 
-应用**不读取任何硬编码账号密码**，全部由环境变量注入。
+元数据库与业务数据源连接信息均可由环境变量覆盖；`application.yml` 中的默认值仅供内网自测，生产部署必须覆盖。
 
 | 变量 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
-| `AES_KEY` | 是 | 无 | 密码加密密钥。32 字节，支持 Base64 或 32 字符原文 |
-| `DB_HOST` | 是 | `127.0.0.1` | 元数据库主机 |
-| `DB_PORT` | 否 | `3306` | 元数据库端口 |
-| `DB_NAME` | 否 | `data_model` | 元数据库库名 |
-| `DB_USER` | 是 | 无 | 元数据库账号 |
-| `DB_PASSWORD` | 是 | 无 | 元数据库密码 |
+| `AES_KEY` | 生产必填 | 内网自测默认值 | 密码加密密钥。32 字节，支持 Base64 或 32 字符原文 |
+| `DB_HOST` | 否 | `192.168.10.13` | 元数据库（达梦）主机 |
+| `DB_PORT` | 否 | `25236` | 元数据库（达梦）端口 |
+| `DB_NAME` | 否 | `data_model` | 元数据库（达梦）schema |
+| `DB_USER` | 否 | `data_model` | 元数据库账号 |
+| `DB_PASSWORD` | 否 | 内网自测默认值 | 元数据库密码，生产用环境变量覆盖 |
 | `SERVER_PORT` | 否 | `8080` | 服务端口 |
 | `DB_POOL_MAX` | 否 | `10` | Hikari 最大连接数 |
 | `DB_POOL_MIN` | 否 | `2` | Hikari 最小空闲连接数 |
@@ -120,7 +120,7 @@ mvn clean package
 
 ```bash
 export DB_HOST=192.168.10.13
-export DB_PORT=3306
+export DB_PORT=25236
 export DB_NAME=data_model
 export DB_USER=data_model
 export DB_PASSWORD='<元数据库密码>'
@@ -132,7 +132,7 @@ Windows CMD：
 
 ```bat
 set DB_HOST=192.168.10.13
-set DB_PORT=3306
+set DB_PORT=25236
 set DB_NAME=data_model
 set DB_USER=data_model
 set DB_PASSWORD=<元数据库密码>
@@ -140,7 +140,7 @@ set AES_KEY=<32 字节密钥>
 java -jar target\data-model-backend.jar
 ```
 
-缺少 `AES_KEY` 或长度不合法时，应用启动即失败并给出明确提示（安全默认）。
+生产部署务必显式设置 `AES_KEY` 并妥善保管；密钥长度不合法时应用启动失败并给出明确提示。
 
 ### 离线自测（H2，不连服务器）
 
@@ -153,9 +153,9 @@ java -jar target/data-model-backend.jar --spring.profiles.active=local
 
 ## 5. 数据库说明
 
-元数据库表由运维/架构预置，应用**不自动建表**（`spring.sql.init.mode=never`）。设计基线见 `项目管理/架构/schema.sql`。
+元数据库表由运维/架构预置，应用**不自动建表**（`spring.sql.init.mode=never`）。达梦结构基线见 `项目管理/架构/schema-dm.sql`（可重复执行），迁移工具见 `项目管理/架构/MigrateMysqlToDm.java`。
 
-当前服务器 `data_model` 库已存在 7 张表。与设计文档存在字段命名差异，后端已按**现有物理表**适配：
+当前达梦 `data_model` schema 已存在 15 张表（含流程定义、执行记录、资产、导出等）。历史 MySQL 结构与设计文档存在字段命名差异，后端已按**现有物理表**适配：
 
 | 用途 | 物理表 | 物理字段 | API 字段 |
 |---|---|---|---|
@@ -163,9 +163,9 @@ java -jar target/data-model-backend.jar --spring.profiles.active=local
 | 数据源 | `data_model_data_source` | `status`（`UNKNOWN` / `OK` / `FAIL`） | `lastTestStatus`（`null` / `SUCCESS` / `FAILED`） |
 | 元数据缓存 | `data_model_schema_cache` | `fields_json`、`update_time` | 内部使用；`update_time` 作为缓存 TTL 基准 |
 
-> 其余表（流程定义、执行记录等）当前未使用。
+> 其余表（流程定义、执行记录、资产、导出、水位线、注册表等）均已在使用。
 >
-> **M1 评审口径（已定）**：现有物理表是 v1 环境事实源，不修改共享表结构、不执行 `schema.sql` 的 ALTER/DROP；后端按物理列适配，API 保持契约字段。7 张表的完整列↔字段映射、索引差异与 M4 前置项见 [`docs/物理表映射.md`](docs/物理表映射.md)。
+> **M1 评审口径（已定）**：现有物理表是 v1 环境事实源，不修改共享表结构；后端按物理列适配，API 保持契约字段。15 张表的达梦结构与索引见 `项目管理/架构/schema-dm.sql`，历史映射差异见 [`docs/物理表映射.md`](docs/物理表映射.md)。
 
 ## 6. 接口
 
@@ -334,7 +334,7 @@ Doris 表/字段分别使用 `SHOW TABLES`、`SHOW COLUMNS`。
 
 - 数据源密码 **AES-256-GCM** 加密后存储：随机 12 字节 IV、128-bit tag，密文格式 `v1:<iv_base64>:<ciphertext+tag_base64>`。
 - 密码为只写字段：新增/更新接收，查询、详情、测试连接等任何响应均不返回；日志不打印密码与 SQL 参数。
-- 数据库连接信息只来自环境变量，代码、配置、README 中不出现真实凭据。
+- 生产环境数据库连接信息通过环境变量注入；配置中的默认值仅用于内网自测，部署时必须覆盖。
 - 表名参数使用白名单校验（`[A-Za-z0-9_$]+`），JDBC URL 附加参数仅允许受限键名与标量值，降低注入风险。
 - 统一异常处理不向客户端返回堆栈。
 - CORS 仅放行配置的前端来源。

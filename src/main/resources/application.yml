@@ -8,23 +8,23 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 20s
   datasource:
-    # 元数据库（MySQL 8）。凭据只从环境变量注入，禁止写入配置文件。
-    url: jdbc:mysql://${DB_HOST:192.168.10.13}:${DB_PORT:3306}/${DB_NAME:data_model}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    # 元数据库（达梦 DM8，schema=data_model）。默认值仅供内网自测，生产通过环境变量覆盖。
+    url: jdbc:dm://${DB_HOST:192.168.10.13}:${DB_PORT:25236}?schema=${DB_NAME:data_model}
     username: ${DB_USER:data_model}
     password: ${DB_PASSWORD:Srcloud@216}
-    driver-class-name: com.mysql.cj.jdbc.Driver
+    driver-class-name: dm.jdbc.driver.DmDriver
     hikari:
       pool-name: data-model-hikari
       maximum-pool-size: ${DB_POOL_MAX:10}
       minimum-idle: ${DB_POOL_MIN:2}
       connection-timeout: 5000
       validation-timeout: 3000
-      # 均小于 MySQL wait_timeout(28800s)，避免空闲连接被服务端/网络设备回收后首次请求失败
+      # 主动回收空闲连接，避免长时间空闲后被服务端/网络设备断开导致首次请求失败
       max-lifetime: ${DB_MAX_LIFETIME_MS:1800000}
       keepalive-time: ${DB_KEEPALIVE_MS:60000}
   sql:
     init:
-      # 生产库表结构由运维执行 项目管理/架构/schema.sql，应用不自动建表
+      # 生产库表结构由运维执行 项目管理/架构/schema-dm.sql，应用不自动建表
       mode: never
   mvc:
     # 未匹配路由交由 GlobalExceptionHandler 统一返回 404/4002，而非默认错误页

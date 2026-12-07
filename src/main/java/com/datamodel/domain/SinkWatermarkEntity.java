@@ -17,8 +17,8 @@ public class SinkWatermarkEntity {
     private String nodeId;
     private String targetKey;
     private String watermarkColumn;
-    /** LAST_VALUE 是 MySQL 8 窗口函数保留字，必须显式引用。 */
-    @TableField("`last_value`")
+    /** 元数据库已切换达梦，DM 下 last_value 可直接使用，无需反引号。 */
+    @TableField("last_value")
     private String lastValue;
     private String lastValueType;
     private Long lastRowid;
