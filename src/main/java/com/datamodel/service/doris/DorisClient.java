@@ -437,20 +437,79 @@ public class DorisClient {
         return streamLoad(platformEndpoint(), table, body, label, jsonPaths, timeoutSeconds);
     }
 
+    private static final int MAX_REDIRECTS = 3;
+
     public StreamLoadResult streamLoad(DorisEndpoint endpoint, String table, byte[] body,
                                        String label, List<String> jsonPaths, int timeoutSeconds) {
         requireConfigured();
         long start = System.currentTimeMillis();
+        String initialUrl = "http://" + endpoint.getHost() + ":" + endpoint.getHttpPort()
+                + "/api/" + endpoint.getDatabase() + "/" + table + "/_stream_load";
+        String basicAuthToken = basicAuth(endpoint);
+        log.info("[STREAM_LOAD-DEBUG] endpoint={} url={} bodyBytes={} label={}",
+                endpoint.describe(), initialUrl, body.length, label);
+        return doStreamLoadWithRedirect(initialUrl, basicAuthToken, body, label, jsonPaths,
+                timeoutSeconds, start, 0);
+    }
+
+    /**
+     * 手动跟随 FE 的 307 重定向。
+     * JDK HttpURLConnection 默认不自动跟随 PUT 方法的 307/302/303，
+     * 但 Doris FE 对 Stream Load 统一返回 307 让客户端转向某个 BE，
+     * 必须自己处理，否则写到一半被 FE 断连抛 IOException。
+     */
+    /**
+     * 清洗 Doris FE 返回的 Location：
+     * 1. 剥掉内嵌的 userinfo（Doris 有些版本会把 Basic Auth 嵌进重定向 URL）
+     *    http://root:pass@be:8040/api/... → http://be:8040/api/...
+     * 2. 去掉末尾多余的空查询串（? 但后面没参数）
+     *    http://be:8040/api/...?_ → http://be:8040/api/...
+     */
+    private static String sanitizeRedirectUrl(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        try {
+            java.net.URL u = new java.net.URL(raw);
+            String protocol = u.getProtocol();
+            String host = u.getHost();
+            int port = u.getPort();
+            String path = u.getPath();
+            // Doris FE 有时会带一个空的 query（"?"），跳过
+            String query = u.getQuery();
+            StringBuilder sb = new StringBuilder(protocol).append("://").append(host);
+            if (port > 0) {
+                sb.append(':').append(port);
+            }
+            if (path != null && !path.isEmpty()) {
+                sb.append(path);
+            }
+            if (query != null && !query.isEmpty()) {
+                sb.append('?').append(query);
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            log.warn("[STREAM_LOAD-REDIR] URL 清洗失败，使用原值：{} err={}", raw, e.getMessage());
+            return raw;
+        }
+    }
+
+    private StreamLoadResult doStreamLoadWithRedirect(String url, String basicAuthToken,
+                                                      byte[] body, String label,
+                                                      List<String> jsonPaths, int timeoutSeconds,
+                                                      long start, int redirectCount) {
+        if (redirectCount > MAX_REDIRECTS) {
+            throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
+                    "Stream Load 重定向次数过多（超过 " + MAX_REDIRECTS + " 次）");
+        }
         HttpURLConnection conn = null;
         try {
-            String url = "http://" + endpoint.getHost() + ":" + endpoint.getHttpPort()
-                    + "/api/" + endpoint.getDatabase() + "/" + table + "/_stream_load";
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("PUT");
             conn.setDoOutput(true);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(Math.max(30, timeoutSeconds) * 1000);
-            conn.setRequestProperty("Authorization", "Basic " + basicAuth(endpoint));
+            conn.setRequestProperty("Authorization", "Basic " + basicAuthToken);
             conn.setRequestProperty("format", "json");
             conn.setRequestProperty("read_json_by_line", "true");
             conn.setRequestProperty("jsonpaths", objectMapper.writeValueAsString(jsonPaths));
@@ -465,13 +524,94 @@ public class DorisClient {
                 out.flush();
             }
             int httpCode = conn.getResponseCode();
+
+            // FE 307 重定向到 BE（JDK 默认不跟随 PUT 的 307）
+            if ((httpCode == 307 || httpCode == 302 || httpCode == 303)
+                    && redirectCount < MAX_REDIRECTS) {
+                String location = conn.getHeaderField("Location");
+                if (location != null && !location.isEmpty()) {
+                    String cleanUrl = sanitizeRedirectUrl(location);
+                    log.info("[STREAM_LOAD-REDIRECT] ({}/{}) {} → {}",
+                            redirectCount + 1, MAX_REDIRECTS, url, cleanUrl);
+                    conn.disconnect();
+                    conn = null;
+                    return doStreamLoadWithRedirect(cleanUrl, basicAuthToken, body, label,
+                            jsonPaths, timeoutSeconds, start, redirectCount + 1);
+                }
+            }
+
             String response = readBody(httpCode >= 400 ? conn.getErrorStream() : conn.getInputStream());
             return parseResponse(httpCode, response, start);
         } catch (IOException e) {
+            // 兜底：某些 FE 版本在返回 307 时会直接断开连接，
+            // 导致 getOutputStream() 抛 IOException，此时尝试从异常信息或重连探测
+            if (redirectCount < MAX_REDIRECTS) {
+                String location = probeRedirectLocation(url, basicAuthToken, body.length,
+                        label, jsonPaths, timeoutSeconds);
+                if (location != null) {
+                    String cleanUrl = sanitizeRedirectUrl(location);
+                    log.info("[STREAM_LOAD-REDIRECT-PROBE] ({}/{}) {} → {}",
+                            redirectCount + 1, MAX_REDIRECTS, url, cleanUrl);
+                    if (conn != null) {
+                        conn.disconnect();
+                        conn = null;
+                    }
+                    return doStreamLoadWithRedirect(cleanUrl, basicAuthToken, body, label,
+                            jsonPaths, timeoutSeconds, start, redirectCount + 1);
+                }
+            }
             throw new BizException(ErrorCode.DORIS_EXEC_FAILED, "Stream Load 请求失败：" + safeMessage(e));
         } finally {
             if (conn != null) {
                 conn.disconnect();
+            }
+        }
+    }
+
+    /**
+     * 轻量探测：发一个带完整 headers、Content-Length=0 的 PUT，
+     * 让 FE 有机会返回 307 Location，而不写实际 body。
+     * 返回 BE 地址或 null（非重定向/探测失败）。
+     */
+    private String probeRedirectLocation(String url, String basicAuthToken, int bodyLen,
+                                          String label, List<String> jsonPaths,
+                                          int timeoutSeconds) {
+        HttpURLConnection probe = null;
+        try {
+            probe = (HttpURLConnection) new URL(url).openConnection();
+            probe.setRequestMethod("PUT");
+            probe.setDoOutput(true);
+            probe.setConnectTimeout(10000);
+            probe.setReadTimeout(Math.max(30, timeoutSeconds) * 1000);
+            probe.setRequestProperty("Authorization", "Basic " + basicAuthToken);
+            probe.setRequestProperty("format", "json");
+            probe.setRequestProperty("read_json_by_line", "true");
+            probe.setRequestProperty("jsonpaths", objectMapper.writeValueAsString(jsonPaths));
+            probe.setRequestProperty("label", label);
+            probe.setRequestProperty("Expect", "100-continue");
+            probe.setFixedLengthStreamingMode(0);
+            try (OutputStream out = probe.getOutputStream()) {
+                // 写 0 字节，只是让 JDK 发完整请求头
+            } catch (IOException ignored) {
+                // FE 可能在看到 Content-Length:0 时直接回 307 并关连接，
+                // 这时 IOException 是预期行为，继续尝试读 response
+            }
+            int code;
+            try {
+                code = probe.getResponseCode();
+            } catch (IOException e) {
+                return null;
+            }
+            if (code == 307 || code == 302 || code == 303) {
+                String location = probe.getHeaderField("Location");
+                return (location != null && !location.isEmpty()) ? location : null;
+            }
+            return null;
+        } catch (IOException e) {
+            return null;
+        } finally {
+            if (probe != null) {
+                probe.disconnect();
             }
         }
     }
@@ -485,30 +625,74 @@ public class DorisClient {
         requireConfigured();
         long start = System.currentTimeMillis();
         DorisEndpoint endpoint = platformEndpoint();
+        String initialUrl = "http://" + endpoint.getHost() + ":" + endpoint.getHttpPort()
+                + "/api/" + endpoint.getDatabase() + "/" + table + "/_stream_load";
+        String basicAuthToken = basicAuth(endpoint);
+        log.info("[STREAM_LOAD-GC-DEBUG] endpoint={} url={} bodyBytes={}",
+                endpoint.describe(), initialUrl, body.length);
+        return doGroupCommitWithRedirect(initialUrl, basicAuthToken, body, jsonPaths,
+                timeoutSeconds, start, 0);
+    }
+
+    private StreamLoadResult doGroupCommitWithRedirect(String url, String basicAuthToken,
+                                                       byte[] body, List<String> jsonPaths,
+                                                       int timeoutSeconds, long start,
+                                                       int redirectCount) {
+        if (redirectCount > MAX_REDIRECTS) {
+            throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
+                    "Stream Load(group commit) 重定向次数过多");
+        }
         HttpURLConnection conn = null;
         try {
-            String url = "http://" + endpoint.getHost() + ":" + endpoint.getHttpPort()
-                    + "/api/" + endpoint.getDatabase() + "/" + table + "/_stream_load";
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("PUT");
             conn.setDoOutput(true);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(Math.max(30, timeoutSeconds) * 1000);
-            conn.setRequestProperty("Authorization", "Basic " + basicAuth(endpoint));
+            conn.setRequestProperty("Authorization", "Basic " + basicAuthToken);
             conn.setRequestProperty("format", "json");
             conn.setRequestProperty("read_json_by_line", "true");
             conn.setRequestProperty("jsonpaths", objectMapper.writeValueAsString(jsonPaths));
             conn.setRequestProperty("group_commit", "async_mode");
             conn.setRequestProperty("timeout", String.valueOf(timeoutSeconds));
+            conn.setRequestProperty("Expect", "100-continue");
             conn.setFixedLengthStreamingMode(body.length);
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(body);
                 out.flush();
             }
             int httpCode = conn.getResponseCode();
+            if ((httpCode == 307 || httpCode == 302 || httpCode == 303)
+                    && redirectCount < MAX_REDIRECTS) {
+                String location = conn.getHeaderField("Location");
+                if (location != null && !location.isEmpty()) {
+                    String cleanUrl = sanitizeRedirectUrl(location);
+                    log.info("[STREAM_LOAD-GC-REDIRECT] ({}/{}) {} → {}",
+                            redirectCount + 1, MAX_REDIRECTS, url, cleanUrl);
+                    conn.disconnect();
+                    conn = null;
+                    return doGroupCommitWithRedirect(cleanUrl, basicAuthToken, body, jsonPaths,
+                            timeoutSeconds, start, redirectCount + 1);
+                }
+            }
             String response = readBody(httpCode >= 400 ? conn.getErrorStream() : conn.getInputStream());
             return parseResponse(httpCode, response, start);
         } catch (IOException e) {
+            if (redirectCount < MAX_REDIRECTS) {
+                String location = probeRedirectLocation(url, basicAuthToken, body.length,
+                        "group_commit", jsonPaths, timeoutSeconds);
+                if (location != null) {
+                    String cleanUrl = sanitizeRedirectUrl(location);
+                    log.info("[STREAM_LOAD-GC-REDIRECT-PROBE] ({}/{}) {} → {}",
+                            redirectCount + 1, MAX_REDIRECTS, url, cleanUrl);
+                    if (conn != null) {
+                        conn.disconnect();
+                        conn = null;
+                    }
+                    return doGroupCommitWithRedirect(cleanUrl, basicAuthToken, body, jsonPaths,
+                            timeoutSeconds, start, redirectCount + 1);
+                }
+            }
             throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
                     "Stream Load(group commit) 请求失败：" + safeMessage(e));
         } finally {
@@ -521,6 +705,7 @@ public class DorisClient {
     private StreamLoadResult parseResponse(int httpCode, String response, long start) {
         long cost = System.currentTimeMillis() - start;
         try {
+            String safeResponse = (response == null || response.isEmpty()) ? "<empty>" : response;
             JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
             String status = json.path("Status").asText("");
             String message = json.path("Message").asText("");
@@ -531,15 +716,18 @@ public class DorisClient {
                     || message.contains("Label Already Exists");
             if (!success) {
                 String errorUrl = json.path("ErrorURL").asText("");
-                String detail = "Stream Load " + status + "：" + message
-                        + (errorUrl.isEmpty() ? "" : "，错误详情：" + errorUrl);
+                String detail = "Stream Load HTTP " + httpCode + " Status=" + status
+                        + " Message=" + message
+                        + (errorUrl.isEmpty() ? "" : " ErrorURL=" + errorUrl)
+                        + " body=" + (safeResponse.length() > 500
+                        ? safeResponse.substring(0, 500) + "..." : safeResponse);
                 throw new StreamLoadException(detail, httpCode, response,
                         status, message, errorUrl);
             }
             return new StreamLoadResult(true, loaded, status, message, loadMs);
         } catch (IOException e) {
             throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
-                    "Stream Load 响应解析失败（HTTP " + httpCode + "）");
+                    "Stream Load 响应解析失败（HTTP " + httpCode + "）：" + safeMessage(e));
         }
     }
 
