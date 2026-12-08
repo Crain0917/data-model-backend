@@ -1,6 +1,8 @@
 package com.datamodel.domain;
 
+import com.baomidou.mybatisplus.annotation.FieldFill;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
@@ -18,7 +20,9 @@ public class LlmCredentialEntity {
     private String apiKeyEnc;
     /** 仅展示用掩码，如 sk-a1****xyz9。 */
     private String keyMask;
+    @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
+    @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updateTime;
 
     public Long getId() {

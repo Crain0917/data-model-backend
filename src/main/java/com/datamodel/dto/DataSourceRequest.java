@@ -14,7 +14,7 @@ public class DataSourceRequest {
     private String name;
 
     @NotBlank(message = "数据源类型不能为空")
-    @Pattern(regexp = "(?i)MYSQL|DORIS|DM8", message = "数据源类型仅支持 MYSQL / DORIS / DM8")
+    @Pattern(regexp = "(?i)MYSQL|DORIS|DM8|ORACLE", message = "数据源类型仅支持 MYSQL / DORIS / DM8 / ORACLE")
     private String type;
 
     @NotBlank(message = "主机地址不能为空")

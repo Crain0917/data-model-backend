@@ -1,6 +1,7 @@
 package com.datamodel.domain;
 
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.FieldFill;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -31,7 +32,9 @@ public class DataSourceEntity {
     private String status;
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime lastTestTime;
+    @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
+    @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updateTime;
 
     public Long getId() {

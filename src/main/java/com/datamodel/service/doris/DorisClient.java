@@ -312,11 +312,20 @@ public class DorisClient {
         return new TableMeta(null, new ArrayList<>());
     }
 
+    /** Doris 2.1.10 不支持 LIKE ... ESCAPE，反斜杠是 LIKE 默认转义符，_/% 仍按常规转义。 */
+    static String listTablesWithPrefixSql() {
+        return "SELECT table_name FROM information_schema.tables"
+                + " WHERE table_schema = ? AND table_name LIKE ? ORDER BY table_name";
+    }
+
+    static String likePrefix(String prefix) {
+        return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+    }
+
     /** 平台 Doris 中指定前缀的表名（用于保存画布时对账清理 dm_mid_*）。 */
     public List<String> listTablesWithPrefix(String prefix) {
-        String sql = "SELECT table_name FROM information_schema.tables"
-                + " WHERE table_schema = ? AND table_name LIKE ? ESCAPE '\\\\' ORDER BY table_name";
-        String escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        String sql = listTablesWithPrefixSql();
+        String escaped = likePrefix(prefix);
         List<String> tables = new java.util.ArrayList<>();
         try (Connection c = open(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, props.getSchema());
@@ -524,7 +533,8 @@ public class DorisClient {
                 String errorUrl = json.path("ErrorURL").asText("");
                 String detail = "Stream Load " + status + "：" + message
                         + (errorUrl.isEmpty() ? "" : "，错误详情：" + errorUrl);
-                throw new BizException(ErrorCode.DORIS_EXEC_FAILED, detail);
+                throw new StreamLoadException(detail, httpCode, response,
+                        status, message, errorUrl);
             }
             return new StreamLoadResult(true, loaded, status, message, loadMs);
         } catch (IOException e) {

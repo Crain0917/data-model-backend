@@ -18,6 +18,8 @@ public final class DriverResolver {
                 return "com.mysql.cj.jdbc.Driver";
             case "DM8":
                 return "dm.jdbc.driver.DmDriver";
+            case "ORACLE":
+                return "oracle.jdbc.OracleDriver";
             default:
                 throw new BizException(ErrorCode.PARAM_ERROR, "不支持的数据源类型：" + type);
         }

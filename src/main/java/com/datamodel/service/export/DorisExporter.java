@@ -168,6 +168,10 @@ public class DorisExporter {
             statement.setQueryTimeout(60);
             statement.execute(sql);
         } catch (SQLException e) {
+            log.error("[EXPORT-SUBMIT-FAIL] table={} format={} prefix={} label={} sqlState={}"
+                            + " vendorCode={} exClass={} msg={}",
+                    table, format, prefix, label, e.getSQLState(), e.getErrorCode(),
+                    e.getClass().getName(), e.getMessage(), e);
             throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
                     "Doris EXPORT 提交失败：" + safeMessage(e));
         }
@@ -178,6 +182,8 @@ public class DorisExporter {
             }
             sleepQuietly(200L);
         }
+        log.error("[EXPORT-NOT-FOUND] table={} format={} prefix={} label={} afterAttempts=5",
+                table, format, prefix, label);
         throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
                 "Doris EXPORT 已提交，但未能查询到作业状态（label=" + label + "）");
     }
@@ -216,6 +222,9 @@ public class DorisExporter {
                     errorIdx > 0 ? rs.getString(errorIdx) : null,
                     outfileIdx > 0 ? rs.getString(outfileIdx) : null);
         } catch (SQLException e) {
+            log.error("[EXPORT-SHOW-FAIL] filter={} sqlState={} vendorCode={} exClass={} msg={}",
+                    where, e.getSQLState(), e.getErrorCode(), e.getClass().getName(),
+                    e.getMessage(), e);
             throw new BizException(ErrorCode.DORIS_EXEC_FAILED,
                     "查询 Doris EXPORT 状态失败：" + safeMessage(e));
         }

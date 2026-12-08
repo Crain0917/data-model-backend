@@ -286,7 +286,9 @@ public class ExportService {
             log.info("Doris EXPORT 已启动 task={}, jobId={}, state={}",
                     taskId, info.getJobId(), info.getState());
         } catch (RuntimeException e) {
-            log.warn("Doris EXPORT 启动失败 task={}：{}", taskId, e.getMessage());
+            log.error("[EXPORT-START-FAIL] task={} flow={} node={} table={} label={} exClass={} msg={}",
+                    taskId, task.getFlowId(), task.getNodeId(), task.getTableName(),
+                    exportLabel(taskId), e.getClass().getName(), e.getMessage(), e);
             markExportFailed(taskId, e.getMessage());
         }
     }
@@ -305,7 +307,9 @@ public class ExportService {
             try {
                 pollOne(task);
             } catch (RuntimeException e) {
-                log.warn("轮询导出任务失败 task={}：{}", task.getId(), e.getMessage());
+                log.error("[EXPORT-POLL-FAIL] task={} table={} label={} jobId={} exClass={} msg={}",
+                        task.getId(), task.getTableName(), exportLabel(task.getId()),
+                        task.getExportJobId(), e.getClass().getName(), e.getMessage(), e);
             }
         }
         recoverStuckInitTasks();
@@ -333,6 +337,10 @@ public class ExportService {
         } else if (info.isFailed()) {
             String message = StringUtils.hasText(info.getErrorMsg())
                     ? info.getErrorMsg() : "Doris 导出作业 " + info.getState();
+            log.error("[EXPORT-JOB-FAILED] task={} table={} label={} jobId={} state={}"
+                            + " progress={} errorMsg={}",
+                    task.getId(), task.getTableName(), exportLabel(task.getId()),
+                    info.getJobId(), info.getState(), info.getProgress(), message);
             markExportFailed(task.getId(), message);
         }
     }

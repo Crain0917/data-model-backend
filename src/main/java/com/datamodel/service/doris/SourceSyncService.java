@@ -8,6 +8,7 @@ import com.datamodel.domain.SyncLogEntity;
 import com.datamodel.domain.TableRegistryEntity;
 import com.datamodel.dto.ColumnInfo;
 import com.datamodel.service.connector.JdbcConnector;
+import com.datamodel.service.connector.SourceSchemaResolver;
 import com.datamodel.sql.Condition;
 import com.datamodel.sql.ConditionCompiler;
 import com.datamodel.sql.Identifiers;
@@ -77,7 +78,9 @@ public class SourceSyncService {
                            long flowId, long runId, String nodeId) {
         dorisClient.requireConfigured();
         String table = jdbcConnector.validateTableName(sourceTable);
-        List<ColumnInfo> allColumns = readColumns(ds, plainPassword, table);
+        SourceContext ctx = new SourceContext(ds, SourceSchemaResolver.resolve(ds), table,
+                flowId, runId, nodeId);
+        List<ColumnInfo> allColumns = readColumns(ctx, plainPassword);
         if (allColumns.isEmpty()) {
             throw new BizException(ErrorCode.PARAM_ERROR, "源表没有可同步的字段：" + table);
         }
@@ -89,11 +92,10 @@ public class SourceSyncService {
 
         boolean recreated = prepareTarget(dorisTable, fingerprint, targets);
 
-        long sourceRows = countSource(ds, plainPassword, table, filters);
+        long sourceRows = countSource(ctx, plainPassword, filters, chosen);
         // Doris 4.1.3 对 0 行结果集的流式游标读取会阻塞到读超时，空表直接跳过拉数。
         long loaded = sourceRows == 0 ? 0L
-                : streamRows(ds, plainPassword, table, chosen, targets, filters,
-                        flowId, runId, nodeId, dorisTable);
+                : streamRows(ctx, plainPassword, chosen, targets, filters, dorisTable);
 
         long targetRows = dorisClient.tableRowCount(dorisTable);
         if (sourceRows != targetRows) {
@@ -126,12 +128,13 @@ public class SourceSyncService {
         return result;
     }
 
-    private List<ColumnInfo> readColumns(DataSourceEntity ds, String plainPassword, String table) {
-        try (Connection connection = jdbcConnector.openConnection(ds, plainPassword)) {
-            return jdbcConnector.listColumns(connection, ds, table);
+    private List<ColumnInfo> readColumns(SourceContext ctx, String plainPassword) {
+        try (Connection connection = jdbcConnector.openConnection(ctx.ds, plainPassword)) {
+            return jdbcConnector.listColumns(connection, ctx.ds, ctx.table);
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
+            logSourceFailure("READ_COLUMNS", ctx, null, null, e);
             throw new BizException(ErrorCode.DRIVER_ERROR, "读取源表字段失败：" + e.getMessage());
         }
     }
@@ -228,12 +231,13 @@ public class SourceSyncService {
         return ddl.toString();
     }
 
-    private long countSource(DataSourceEntity ds, String plainPassword, String table, List<Condition> filters) {
-        ConditionCompiler.Compiled where = compileSourceWhere(ds.getType(), filters);
+    private long countSource(SourceContext ctx, String plainPassword, List<Condition> filters,
+                             List<ColumnInfo> chosen) {
+        ConditionCompiler.Compiled where = compileSourceWhere(ctx.ds.getType(), filters);
         String sql = "SELECT COUNT(*) FROM "
-                + SourceSqlDialect.tableRef(ds.getType(), ds.getDefaultDb(), table)
+                + SourceSqlDialect.tableRef(ctx.ds.getType(), ctx.schema, ctx.table)
                 + (where.getExpr().isEmpty() ? "" : " WHERE " + where.getExpr());
-        try (Connection connection = jdbcConnector.openConnection(ds, plainPassword);
+        try (Connection connection = jdbcConnector.openConnection(ctx.ds, plainPassword);
              PreparedStatement ps = connection.prepareStatement(sql)) {
             SourceSqlDialect.bind(ps, where.getParams());
             ps.setQueryTimeout(props.getTimeoutSeconds());
@@ -243,27 +247,28 @@ public class SourceSyncService {
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
+            logSourceFailure("COUNT_ROWS", ctx, sql, columnNames(chosen), e);
             throw new BizException(ErrorCode.DRIVER_ERROR, "统计源表行数失败：" + e.getMessage());
         }
     }
 
-    private long streamRows(DataSourceEntity ds, String plainPassword, String table,
+    private long streamRows(SourceContext ctx, String plainPassword,
                             List<ColumnInfo> chosen, List<TargetColumn> targets,
-                            List<Condition> filters, long flowId, long runId,
-                            String nodeId, String dorisTable) {
-        ConditionCompiler.Compiled where = compileSourceWhere(ds.getType(), filters);
+                            List<Condition> filters, String dorisTable) {
+        ConditionCompiler.Compiled where = compileSourceWhere(ctx.ds.getType(), filters);
         StringBuilder select = new StringBuilder("SELECT ");
         for (int i = 0; i < chosen.size(); i++) {
             if (i > 0) {
                 select.append(", ");
             }
-            select.append(SourceSqlDialect.columnRef(ds.getType(), chosen.get(i).getName()));
+            select.append(SourceSqlDialect.columnRef(ctx.ds.getType(), chosen.get(i).getName()));
         }
         select.append(" FROM ")
-                .append(SourceSqlDialect.tableRef(ds.getType(), ds.getDefaultDb(), table));
+                .append(SourceSqlDialect.tableRef(ctx.ds.getType(), ctx.schema, ctx.table));
         if (!where.getExpr().isEmpty()) {
             select.append(" WHERE ").append(where.getExpr());
         }
+        String sql = select.toString();
 
         List<String> jsonPaths = new ArrayList<>();
         jsonPaths.add("$.__dm_rowid");
@@ -276,8 +281,8 @@ public class SourceSyncService {
         int batchNo = 0;
         StringBuilder batch = new StringBuilder();
         int rowsInBatch = 0;
-        try (Connection connection = jdbcConnector.openConnection(ds, plainPassword);
-             PreparedStatement ps = connection.prepareStatement(select.toString(),
+        try (Connection connection = jdbcConnector.openConnection(ctx.ds, plainPassword);
+             PreparedStatement ps = connection.prepareStatement(sql,
                      ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
             ps.setFetchSize(FETCH_SIZE);
             ps.setQueryTimeout(props.getTimeoutSeconds());
@@ -292,35 +297,39 @@ public class SourceSyncService {
                         batch.append(',');
                         appendJsonString(batch, tc.targetName);
                         batch.append(':');
-                        appendJsonValue(batch, rs, i + 1);
+                        try {
+                            appendJsonValue(batch, rs, i + 1);
+                        } catch (Exception e) {
+                            throw serializationFailure(ctx, dorisTable, seq, tc, rs, i + 1, e);
+                        }
                     }
                     batch.append('}').append('\n');
                     rowsInBatch++;
                     if (rowsInBatch >= props.getBatchRows()
                             || batch.length() >= props.getBatchBytes() * 2) {
-                        loaded += flushBatch(batch, rowsInBatch, dorisTable, jsonPaths,
-                                flowId, runId, nodeId, batchNo++);
+                        loaded += flushBatch(ctx, batch, rowsInBatch, dorisTable, jsonPaths,
+                                batchNo++);
                         batch.setLength(0);
                         rowsInBatch = 0;
                     }
                 }
             }
             if (rowsInBatch > 0) {
-                loaded += flushBatch(batch, rowsInBatch, dorisTable, jsonPaths,
-                        flowId, runId, nodeId, batchNo);
+                loaded += flushBatch(ctx, batch, rowsInBatch, dorisTable, jsonPaths, batchNo);
             }
             return loaded;
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
+            logSourceFailure("STREAM_ROWS", ctx, sql, columnNames(chosen), e);
             throw new BizException(ErrorCode.DRIVER_ERROR, "读取源表失败：" + e.getMessage());
         }
     }
 
-    private long flushBatch(StringBuilder batch, int rows, String dorisTable, List<String> jsonPaths,
-                            long flowId, long runId, String nodeId, int batchNo) {
+    private long flushBatch(SourceContext ctx, StringBuilder batch, int rows, String dorisTable,
+                            List<String> jsonPaths, int batchNo) {
         byte[] body = batch.toString().getBytes(StandardCharsets.UTF_8);
-        String label = label(flowId, runId, nodeId, batchNo);
+        String label = label(ctx.flowId, ctx.runId, ctx.nodeId, batchNo);
         int attempts = Math.max(1, props.getRetryTimes() + 1);
         Exception last = null;
         for (int attempt = 1; attempt <= attempts; attempt++) {
@@ -332,6 +341,8 @@ public class SourceSyncService {
                 return result.getLoadedRows() > 0 ? result.getLoadedRows() : rows;
             } catch (BizException e) {
                 last = e;
+                logBatchFailure(ctx, dorisTable, label, batchNo, attempt, rows, body.length,
+                        batch, e);
                 logFailure(dorisTable, label, attempt, rows, e.getMessage(),
                         System.currentTimeMillis() - start);
                 if (attempt < attempts) {
@@ -343,6 +354,106 @@ public class SourceSyncService {
                 ? new BizException(ErrorCode.DORIS_EXEC_FAILED, "Stream Load 失败")
                 : (last instanceof BizException ? (BizException) last
                 : new BizException(ErrorCode.DORIS_EXEC_FAILED, last.getMessage()));
+    }
+
+    /** 读取/统计/拉数失败：一行内带 table/run/列清单等检索键，随后单独打完整堆栈。 */
+    private void logSourceFailure(String stage, SourceContext ctx, String sql, String columns,
+                                  Exception e) {
+        String state = e instanceof java.sql.SQLException se ? se.getSQLState() : null;
+        Integer vendorCode = e instanceof java.sql.SQLException se ? se.getErrorCode() : null;
+        log.error("[SYNC-FAIL] {} stage={} columns={} sqlState={} vendorCode={} exClass={} msg={}"
+                        + " sql={}",
+                ctx.describe(), stage, columns, state, vendorCode, e.getClass().getName(),
+                e.getMessage(), sql);
+        log.error("[SYNC-FAIL-STACK] flow={} run={} node={} table={} stage={}",
+                ctx.flowId, ctx.runId, ctx.nodeId, ctx.sourceRef(), stage, e);
+    }
+
+    private BizException serializationFailure(SourceContext ctx, String dorisTable, long seq,
+                                              TargetColumn tc, ResultSet rs, int index,
+                                              Exception e) {
+        log.error("[SYNC-SERIALIZE-FAIL] {} dorisTable={} row={} sourceColumn={} targetColumn={}"
+                        + " value={} exClass={} msg={}",
+                ctx.describe(), dorisTable, seq, tc.sourceName, tc.targetName,
+                valueSummary(rs, index), e.getClass().getName(), e.getMessage());
+        log.error("[SYNC-SERIALIZE-STACK] flow={} run={} node={} table={} row={} column={}",
+                ctx.flowId, ctx.runId, ctx.nodeId, ctx.sourceRef(), seq, tc.sourceName, e);
+        return new BizException(ErrorCode.DRIVER_ERROR,
+                "读取源表第 " + seq + " 行字段「" + tc.sourceName + "」失败");
+    }
+
+    /** Stream Load 失败：HTTP 状态、完整响应体、批次样本，供内网定位；不打印连接口令。 */
+    private void logBatchFailure(SourceContext ctx, String dorisTable, String label, int batchNo,
+                                 int attempt, int rows, int bytes, StringBuilder batch,
+                                 Exception e) {
+        Integer httpStatus = null;
+        String response = null;
+        String status = null;
+        String message = null;
+        String errorUrl = null;
+        if (e instanceof StreamLoadException sle) {
+            httpStatus = sle.getHttpStatus();
+            response = sle.getResponseBody();
+            status = sle.getStatus();
+            message = sle.getStatusMessage();
+            errorUrl = sle.getErrorUrl();
+        }
+        log.error("[SYNC-BATCH-FAIL] {} dorisTable={} label={} batch={} attempt={} rows={} bytes={}"
+                        + " httpStatus={} status={} errorUrl={} message={}",
+                ctx.describe(), dorisTable, label, batchNo, attempt, rows, bytes,
+                httpStatus, status, errorUrl, message);
+        log.error("[SYNC-BATCH-BODY] flow={} run={} label={} response={}",
+                ctx.flowId, ctx.runId, label, truncate(response, 2048));
+        log.error("[SYNC-BATCH-ROWS] flow={} run={} label={} sample={}",
+                ctx.flowId, ctx.runId, label, firstRows(batch, Math.min(3, rows)));
+        log.error("[SYNC-BATCH-STACK] flow={} run={} label={} batch={}",
+                ctx.flowId, ctx.runId, label, batchNo, e);
+    }
+
+    private static String columnNames(List<ColumnInfo> columns) {
+        if (columns == null || columns.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (ColumnInfo column : columns) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(column.getName());
+        }
+        return truncate(sb.toString(), 1000);
+    }
+
+    private static String valueSummary(ResultSet rs, int index) {
+        try {
+            return truncate(rs.getString(index), 200);
+        } catch (Exception ignored) {
+            return "<unreadable>";
+        }
+    }
+
+    private static String firstRows(CharSequence batch, int rows) {
+        if (batch == null || rows <= 0) {
+            return "";
+        }
+        String text = batch.toString();
+        int end = 0;
+        for (int i = 0; i < rows; i++) {
+            int next = text.indexOf('\n', end);
+            if (next < 0) {
+                end = text.length();
+                break;
+            }
+            end = next + 1;
+        }
+        return truncate(text.substring(0, end), 1024);
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private void logSuccess(String table, String label, int attempt, long rows, long cost) {
@@ -535,6 +646,37 @@ public class SourceSyncService {
             return sb.toString();
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** 一次源表同步的检索上下文；日志中不包含口令。 */
+    static final class SourceContext {
+        final DataSourceEntity ds;
+        final String schema;
+        final String table;
+        final long flowId;
+        final long runId;
+        final String nodeId;
+
+        SourceContext(DataSourceEntity ds, String schema, String table,
+                      long flowId, long runId, String nodeId) {
+            this.ds = ds;
+            this.schema = schema;
+            this.table = table;
+            this.flowId = flowId;
+            this.runId = runId;
+            this.nodeId = nodeId;
+        }
+
+        String sourceRef() {
+            return schema == null || schema.trim().isEmpty() ? table : schema + "." + table;
+        }
+
+        String describe() {
+            return "flow=" + flowId + " run=" + runId + " node=" + nodeId
+                    + " table=" + sourceRef()
+                    + " ds=" + ds.getId() + " type=" + ds.getType()
+                    + " host=" + ds.getHost() + ":" + ds.getPort();
         }
     }
 

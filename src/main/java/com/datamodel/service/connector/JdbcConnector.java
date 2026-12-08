@@ -57,9 +57,12 @@ public class JdbcConnector {
         try (Connection connection = openConnection(ds, plainPassword)) {
             try (Statement statement = connection.createStatement()) {
                 statement.setQueryTimeout(appProperties.getDataSource().getQueryTimeoutSeconds());
-                try (ResultSet rs = statement.executeQuery("SELECT 1")) {
+                // Oracle 没有不带 FROM 的 SELECT，必须查 DUAL。
+                String probe = "ORACLE".equalsIgnoreCase(ds.getType())
+                        ? "SELECT 1 FROM DUAL" : "SELECT 1";
+                try (ResultSet rs = statement.executeQuery(probe)) {
                     if (!rs.next()) {
-                        throw new SQLException("SELECT 1 未返回结果");
+                        throw new SQLException(probe + " 未返回结果");
                     }
                 }
             }
@@ -79,6 +82,9 @@ public class JdbcConnector {
         if ("DM8".equalsIgnoreCase(ds.getType())) {
             return listDmTables(connection, ds.getDefaultDb());
         }
+        if ("ORACLE".equalsIgnoreCase(ds.getType())) {
+            return listOracleTables(connection, SourceSchemaResolver.resolve(ds));
+        }
         List<TableInfo> tables = new ArrayList<>();
         try (Statement statement = connection.createStatement()) {
             statement.setQueryTimeout(appProperties.getDataSource().getQueryTimeoutSeconds());
@@ -95,6 +101,9 @@ public class JdbcConnector {
         String safeTable = validateTableName(table);
         if ("DM8".equalsIgnoreCase(ds.getType())) {
             return listDmColumns(connection, ds.getDefaultDb(), safeTable);
+        }
+        if ("ORACLE".equalsIgnoreCase(ds.getType())) {
+            return listOracleColumns(connection, SourceSchemaResolver.resolve(ds), safeTable);
         }
         String sql = "SHOW FULL COLUMNS FROM `" + safeTable + "`";
         List<ColumnInfo> columns = new ArrayList<>();
@@ -183,11 +192,13 @@ public class JdbcConnector {
     private static List<String> candidateSchemas(DataSourceEntity ds) {
         List<String> schemas = new ArrayList<>();
         String type = ds.getType() == null ? "" : ds.getType().toUpperCase();
-        String db = ds.getDefaultDb();
-        if (db != null && !db.trim().isEmpty()
+        // Oracle 的 default_db 是服务名，不是 schema；schema 由 SourceSchemaResolver 解析。
+        String schema = "ORACLE".equals(type)
+                ? SourceSchemaResolver.resolve(ds) : ds.getDefaultDb();
+        if (schema != null && !schema.trim().isEmpty()
                 && ("ORACLE".equals(type) || "DM8".equals(type))) {
-            schemas.add(upper(db));
-            schemas.add(db);
+            schemas.add(upper(schema));
+            schemas.add(schema);
         }
         schemas.add(null);
         return schemas;
@@ -264,6 +275,29 @@ public class JdbcConnector {
                 columns.add(new ColumnInfo(rs.getString("COLUMN_NAME"), formatDmType(typeName, size, digits),
                         null, columnComment(rs, "REMARKS")));
             }
+        }
+        return columns;
+    }
+
+    private List<TableInfo> listOracleTables(Connection connection, String schema) throws SQLException {
+        List<TableInfo> tables = queryDmTables(connection, upper(schema));
+        if (tables.isEmpty() && schema != null) {
+            tables = queryDmTables(connection, schema);
+        }
+        if (tables.isEmpty()) {
+            tables = queryDmTables(connection, null);
+        }
+        return tables;
+    }
+
+    private List<ColumnInfo> listOracleColumns(Connection connection, String schema, String table)
+            throws SQLException {
+        List<ColumnInfo> columns = queryDmColumns(connection, upper(schema), upper(table));
+        if (columns.isEmpty() && schema != null) {
+            columns = queryDmColumns(connection, schema, table);
+        }
+        if (columns.isEmpty()) {
+            columns = queryDmColumns(connection, null, table);
         }
         return columns;
     }

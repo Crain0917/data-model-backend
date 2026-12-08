@@ -10,6 +10,7 @@ import com.datamodel.dto.ColumnInfo;
 import com.datamodel.dto.NodeDataPreviewRequest;
 import com.datamodel.dto.NodeDataPreviewResponse;
 import com.datamodel.service.connector.JdbcConnector;
+import com.datamodel.service.connector.SourceSchemaResolver;
 import com.datamodel.service.doris.DorisClient;
 import com.datamodel.service.doris.DorisNameSanitizer;
 import com.datamodel.service.doris.SourceTableNameService;
@@ -226,9 +227,10 @@ public class NodeDataService {
                 select.append(SourceSqlDialect.columnRef(ds.getType(), fields.get(i)));
             }
         }
-        String from = " FROM " + SourceSqlDialect.tableRef(ds.getType(), ds.getDefaultDb(), safeTable);
+        String sourceSchema = SourceSchemaResolver.resolve(ds);
+        String from = " FROM " + SourceSqlDialect.tableRef(ds.getType(), sourceSchema, safeTable);
         String whereSuffix = where.getExpr().isEmpty() ? "" : " WHERE " + where.getExpr();
-        String limitSuffix = " LIMIT " + limit;
+        String limitSuffix = limitClause(ds.getType(), limit);
         String sql = select + from + whereSuffix + limitSuffix;
         String displaySql = select + from
                 + (displayWhere.getExpr().isEmpty() ? "" : " WHERE " + displayWhere.getExpr())
@@ -356,6 +358,14 @@ public class NodeDataService {
         queryDoris(node.id(), sql, built.getParams(), limit, response);
         applyComments(response.getColumns(), outputColumnComments(built.getOutputColumns()));
         return response;
+    }
+
+    /** Oracle 不支持 LIMIT，用 FETCH FIRST n ROWS ONLY；其余方言保持 LIMIT。 */
+    static String limitClause(String dialect, int limit) {
+        String d = dialect == null ? "" : dialect.trim().toUpperCase(java.util.Locale.ROOT);
+        return "ORACLE".equals(d)
+                ? " FETCH FIRST " + limit + " ROWS ONLY"
+                : " LIMIT " + limit;
     }
 
     /** 预览 SQL 一律下推 LIMIT，外层只读包装，不改变内层语义。 */

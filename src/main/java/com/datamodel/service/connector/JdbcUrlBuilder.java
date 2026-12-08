@@ -41,6 +41,8 @@ public class JdbcUrlBuilder {
                 return buildMysqlProtocolUrl(ds, extra, queryTimeoutSecondsOverride);
             case "DM8":
                 return buildDmUrl(ds, extra);
+            case "ORACLE":
+                return buildOracleUrl(ds, extra);
             default:
                 throw new BizException(ErrorCode.PARAM_ERROR, "不支持的数据源类型：" + ds.getType());
         }
@@ -59,9 +61,13 @@ public class JdbcUrlBuilder {
                 ? queryTimeoutSecondsOverride
                 : appProperties.getDataSource().getQueryTimeoutSeconds();
         params.put("socketTimeout", String.valueOf(socketTimeout * 1000L));
-        // 服务端游标分批读取，避免大表全量加载进内存。
-        params.put("useCursorFetch", "true");
-        params.put("defaultFetchSize", "1000");
+        if (!"DORIS".equalsIgnoreCase(ds.getType())) {
+            // MySQL 服务端游标分批读取，避免大表全量加载进内存。
+            // Doris 2.1.10 FE 对 useCursorFetch（隐式 useServerPrepStmts）有协议缺陷，
+            // 会抛 ArrayIndexOutOfBoundsException，Doris 默认不加；extraParams 显式覆盖仍生效。
+            params.put("useCursorFetch", "true");
+            params.put("defaultFetchSize", "1000");
+        }
         params.putAll(extra);
         // httpPort 只用于 Stream Load，不是 MySQL 协议参数。
         if ("DORIS".equalsIgnoreCase(ds.getType())) {
@@ -79,6 +85,18 @@ public class JdbcUrlBuilder {
         params.putAll(extra);
         String suffix = params.isEmpty() ? "" : "?" + toQuery(params);
         return "jdbc:dm://" + ds.getHost() + ":" + ds.getPort() + suffix;
+    }
+
+    /**
+     * Oracle Thin 服务名方式：dbName 当作 service_name，口令只通过 Properties 传入。
+     * extraParams.schema 是业务侧的 schema 解析参数，不是驱动连接属性，不能拼进 URL。
+     */
+    private String buildOracleUrl(DataSourceEntity ds, Map<String, String> extra) {
+        Map<String, String> params = new LinkedHashMap<>(extra);
+        params.remove("schema");
+        String suffix = params.isEmpty() ? "" : "?" + toQuery(params);
+        return "jdbc:oracle:thin:@//" + ds.getHost() + ":" + ds.getPort() + "/"
+                + ds.getDefaultDb() + suffix;
     }
 
     public Map<String, String> parseExtraParams(String json) {

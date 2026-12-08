@@ -1,10 +1,10 @@
 # 可视化数据集成平台 · 后端（data-model-backend）
 
-Spring Boot 单体后端。已完成 **M1 数据源域**（CRUD、连通性测试、表/字段元数据查询）与 **M3 编排与物理化**（任务 CRUD、DAG 校验、节点 SQL 预览、MySQL/Doris/DM8 → Doris 类型映射、Stream Load 同步与中间表物化）。WebSocket 进度推送尚未实现，前端通过轮询执行记录获取状态。
+Spring Boot 单体后端。已完成 **M1 数据源域**（CRUD、连通性测试、表/字段元数据查询）与 **M3 编排与物理化**（任务 CRUD、DAG 校验、节点 SQL 预览、MySQL/Doris/DM8/Oracle → Doris 类型映射、Stream Load 同步与中间表物化）。WebSocket 进度推送尚未实现，前端通过轮询执行记录获取状态。
 
 - 元数据库：达梦 DM8（生产使用服务器 `data_model` schema，端口 `25236`）
 - 计算库：Doris（MySQL 协议，默认 9030）
-- 支持的数据源：`MYSQL`、`DORIS`、`DM8`（业务数据源仍可连 MySQL/Doris）
+- 支持的数据源：`MYSQL`、`DORIS`、`DM8`、`ORACLE`（业务数据源仍可连 MySQL/Doris）
 
 ## 1. 技术栈与依赖
 
@@ -15,6 +15,7 @@ Spring Boot 单体后端。已完成 **M1 数据源域**（CRUD、连通性测�
 | MyBatis-Plus | 3.5.12 | 元数据 CRUD（`mybatis-plus-spring-boot3-starter`） |
 | MySQL Connector/J | 8.0.33 | 业务数据源 MySQL、Doris（`com.mysql:mysql-connector-j`） |
 | DmJdbcDriver18 | 8.1.3.62 | 元数据库达梦 DM8、DM8 数据源 |
+| Oracle JDBC (ojdbc11) | 23.5.0.24.07 | Oracle 数据源（runtime） |
 | H2 | 2.2.224 | 仅 `local` 配置自测 |
 | Maven | 3.6+ | 构建 |
 
@@ -162,6 +163,13 @@ java -jar target/data-model-backend.jar --spring.profiles.active=local
 | 数据源 | `data_model_data_source` | `default_db` | `dbName` |
 | 数据源 | `data_model_data_source` | `status`（`UNKNOWN` / `OK` / `FAIL`） | `lastTestStatus`（`null` / `SUCCESS` / `FAILED`） |
 | 元数据缓存 | `data_model_schema_cache` | `fields_json`、`update_time` | 内部使用；`update_time` 作为缓存 TTL 基准 |
+
+**达梦时间戳维护**：DM8 不支持 MySQL 的 `ON UPDATE CURRENT_TIMESTAMP`，因此 9 张业务表（`asset_catalog`、`asset_table`、`data_source`、`export_task`、`flow`、`llm_credential`、`schema_cache`、`sink_watermark`、`table_registry`）的 `create_time` / `update_time` 全部由应用显式写入：
+
+- 实体字段标注 `@TableField(fill = INSERT / INSERT_UPDATE)`，`MetaTimeFillHandler` 在 insert/update 时强制填充（即使实体带了旧值也会覆盖 `update_time`）。
+- 纯 `LambdaUpdateWrapper` 更新（不经过实体）一律显式 `.set(...UpdateTime, now)`。
+- `schema-dm.sql` 中的触发器保留作为兜底，但代码不依赖触发器。
+- 单测见 `MetaTimeFillHandlerTest`；实测：临时数据源/任务重命名后 `update_time` 前进、`create_time` 不变。
 
 > 其余表（流程定义、执行记录、资产、导出、水位线、注册表等）均已在使用。
 >
@@ -330,6 +338,29 @@ curl -s -X POST "$BASE/api/data-source" \
 
 Doris 表/字段分别使用 `SHOW TABLES`、`SHOW COLUMNS`。
 
+> **Doris 兼容性**：DORIS 数据源的 JDBC URL 默认不附加 `useCursorFetch=true` / `defaultFetchSize`（二者会隐式开启 `useServerPrepStmts`，在 Doris 2.1.10 上触发 FE `ArrayIndexOutOfBoundsException`）；MYSQL 数据源保持原默认值，确有需要可通过 `extraParams` 显式开启。Doris 侧按前缀查表不使用 `LIKE ... ESCAPE`（2.1.10 不支持），前缀中的 `_` / `%` 仍按默认反斜杠规则转义。
+
+### 7.9 Oracle 数据源
+
+Oracle 使用 service name 连接：`defaultDb` 填 service name（如 `ORCLPDB1`），URL 形如 `jdbc:oracle:thin:@//host:1521/ORCLPDB1`。schema 解析顺序为 `extraParams.schema` → 用户名大写；**不会**把 service name 当作 schema。连通性测试使用 `SELECT 1 FROM DUAL`，元数据通过 `DatabaseMetaData` 读取，源表预览分页使用 `FETCH FIRST n ROWS ONLY`。
+
+```bash
+curl -s -X POST "$BASE/api/data-source" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name":"ods_oracle",
+    "type":"ORACLE",
+    "host":"192.168.10.20",
+    "port":1521,
+    "dbName":"ORCLPDB1",
+    "username":"scott",
+    "password":"'"$DS_PASSWORD"'",
+    "extraParams":"{\"schema\":\"APP\"}"
+  }'
+```
+
+当前环境没有现网 Oracle 实例：URL/驱动/元数据/分页由单测覆盖（`JdbcUrlBuilderTest`、`JdbcConnectorOracleMetadataTest`、`SourceSchemaResolverTest`、`NodeDataServiceLimitClauseTest`），驱动可加载并真实发起连接（无监听时报 `ORA-12541`）；真实 Oracle 同步待有实例后补验。
+
 ## 8. 安全设计
 
 - 数据源密码 **AES-256-GCM** 加密后存储：随机 12 字节 IV、128-bit tag，密文格式 `v1:<iv_base64>:<ciphertext+tag_base64>`。
@@ -345,18 +376,31 @@ Doris 表/字段分别使用 `SHOW TABLES`、`SHOW COLUMNS`。
 mvn test
 ```
 
-M3 单测 26 个全部通过：
+全量单测 363 个全部通过（`mvn clean package`）。本轮新增：
 
-- `TypeMappingRegistryTest`：MySQL / Oracle / DM8 → Doris 4.1.3 全矩阵（无符号整数、DECIMAL 精度、DATETIME/V2、TIMESTAMP/TIME、CLOB/BLOB/RAW、ENUM/SET、BIT、未知类型兜底）。
-- `DorisNameSanitizerTest`：`dm_src_` / `dm_mid_` 命名、非法字符折叠、超长截断 + 稳定 MD5、列名清洗。
-- `SqlBuilderFactoryTest`：空投影、嵌套 AND/OR 参数化、Join in-0/in-1、Union 缺列补 NULL、上游缺失、GroupBy 全局聚合、输出列类型推断。
+- `MetaTimeFillHandlerTest`：insert 填充、显式 create_time 保留、update_time 强制覆盖旧值、无该字段的实体不受影响。
+- `JdbcUrlBuilderTest`：MYSQL 保留 cursor fetch、DORIS 默认不附加、extraParams 可显式开启、Oracle service-name URL 且不泄露密码。
+- `SourceSchemaResolverTest`：Oracle `extraParams.schema` 优先、用户名大写兜底、非法 JSON 降级、非 Oracle 保持 defaultDb。
+- `JdbcConnectorOracleMetadataTest`：H2 Oracle 模式验证 Oracle 分支走 `DatabaseMetaData`，service name 不被当作 schema。
+- `DorisClientPrefixSqlTest`：前缀 SQL 无 `ESCAPE`，`_` / `%` / `\` 正确转义。
+- `NodeDataServiceLimitClauseTest`：Oracle 使用 `FETCH FIRST n ROWS ONLY`，其他方言保持 `LIMIT n`。
+- `TypeMappingRegistryTest` 已覆盖 Oracle `NUMBER/VARCHAR2/DATE/TIMESTAMP/CLOB` → Doris 映射。
 
 真实链路验证（MySQL `testdb` → Doris `data_model`，Stream Load 两次执行）结果见交付说明；验证用表在完成后已清理。
+
+## 9.1 同步/导出失败日志
+
+失败时保留 console 单行可检索日志（不落大文件、不打印口令/密钥）：
+
+- 读取/统计/拉数：`[SYNC-FAIL] flow=.. run=.. node=.. table=schema.table ds=.. type=.. host=host:port stage=READ_COLUMNS|COUNT_ROWS|STREAM_ROWS columns=.. sqlState=.. vendorCode=.. exClass=.. msg=.. sql=..`，随后 `[SYNC-FAIL-STACK]` 打完整堆栈；字段序列化失败为 `[SYNC-SERIALIZE-FAIL]`（含行号、源/目标列名、值摘要 200 字符）。
+- Stream Load：`[SYNC-BATCH-FAIL]`（目标表、label、批次、行数/字节、HTTP 状态、Status/Message、ErrorURL），`[SYNC-BATCH-BODY]`（响应体截断 2KB）、`[SYNC-BATCH-ROWS]`（前 1–3 行 JSON 截断）、`[SYNC-BATCH-STACK]`。
+- 整表导出：`[EXPORT-SUBMIT-FAIL]`、`[EXPORT-POLL-FAIL]`、`[EXPORT-JOB-FAILED]`（含 task/table/label/jobId/state/SHOW EXPORT ErrorMsg 与堆栈）。
+- 用户侧 API 错误文案与契约不变。
 
 ## 10. 已知问题与未完成项
 
 1. **`AES_KEY` 必须保持稳定**：更换后已存数据源密码无法解密，需逐个重新录入密码。
-2. **DM8 / Oracle 未连真实实例验证**：类型映射与 JDBC 读取已实现并有单测，真实库同步待补验。
+2. **Oracle 未连真实实例**：类型映射、URL、驱动、元数据与分页有单测；本环境无 Oracle 服务，真实连接仅验证到驱动加载/`ORA-12541`，同步链路待有实例后补验。DM8 元数据与数据源已在 192.168.10.13 实测。
 3. **物理表与设计 DDL 不一致**：详见第 5 节；M3 新增的 `data_model_table_registry`、`data_model_sync_log` 见 `docs/schema-m3.sql`，应用只幂等建新表，不改既有表。
 4. **WebSocket 进度推送未实现**：执行状态通过 `GET /api/flow-run/{runId}` 轮询。
 5. **节点数据预览（§3.8）未实现**：v1 先提供 SQL 预览 `/sql` 与执行结果行数。
