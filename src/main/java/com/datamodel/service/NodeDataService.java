@@ -143,6 +143,7 @@ public class NodeDataService {
                 + "），批次填写数量就是预览数据条数；已真实调用模型，不建表、不物化、不写库";
         response.setSql(note);
         response.setDisplaySql(note);
+        response.setTotal((long) preview.rows().size());
         Map<String, Object> llm = new LinkedHashMap<>();
         llm.put("calledModel", true);
         llm.put("calls", preview.calls());
@@ -243,6 +244,8 @@ public class NodeDataService {
         response.setParams(where.getParams());
         querySource(node.id(), ds, password, sql, where.getParams(), limit, response);
         applyComments(response.getColumns(), sourceFieldComments(node));
+        response.setTotal(countSource(node.id(), ds, password,
+                "SELECT COUNT(*) " + from + whereSuffix, where.getParams()));
         return response;
     }
 
@@ -303,6 +306,23 @@ public class NodeDataService {
         return comments;
     }
 
+    /** 总数只做辅助展示：统计失败不影响预览本身，返回 null 由前端隐藏。 */
+    private Long countSource(String nodeId, DataSourceEntity ds, String password, String sql,
+                             List<Object> params) {
+        int timeout = Math.max(1, appProperties.getDataSource().getPreviewQueryTimeoutSeconds());
+        try (Connection connection = jdbcConnector.openConnection(ds, password, timeout);
+             PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setQueryTimeout(timeout);
+            SourceSqlDialect.bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        } catch (Exception e) {
+            log.warn("预览总数查询失败 node={}：{}", nodeId, e.getMessage());
+            return null;
+        }
+    }
+
     private void querySource(String nodeId, DataSourceEntity ds, String password, String sql,
                              List<Object> params, int limit, NodeDataPreviewResponse response) {
         int timeout = Math.max(1, appProperties.getDataSource().getPreviewQueryTimeoutSeconds());
@@ -357,6 +377,7 @@ public class NodeDataService {
         response.setParams(new ArrayList<>(built.getParams()));
         queryDoris(node.id(), sql, built.getParams(), limit, response);
         applyComments(response.getColumns(), outputColumnComments(built.getOutputColumns()));
+        response.setTotal(countDoris(node.id(), built.getSql(), built.getParams()));
         return response;
     }
 
@@ -371,6 +392,11 @@ public class NodeDataService {
     /** 预览 SQL 一律下推 LIMIT，外层只读包装，不改变内层语义。 */
     static String limitWrapperSql(String inner, int limit) {
         return "SELECT * FROM (\n" + inner + "\n) AS `dm_preview` LIMIT " + limit;
+    }
+
+    /** 结果总数：对节点完整 SQL 外层计数，不受预览 LIMIT 影响。 */
+    static String countWrapperSql(String inner) {
+        return "SELECT COUNT(*) FROM (\n" + inner + "\n) AS `dm_total`";
     }
 
     /** 排序预览：LIMIT 直接追加到内层，ORDER BY 始终处于最外层。 */
@@ -406,6 +432,23 @@ public class NodeDataService {
                 throw new BizException(ErrorCode.NODE_NOT_MATERIALIZED,
                         "上游尚未物化，请先执行上游节点", data);
             }
+        }
+    }
+
+    /** 节点完整结果总数；统计失败不影响预览本身。 */
+    private Long countDoris(String nodeId, String innerSql, List<Object> params) {
+        int timeout = Math.max(1, appProperties.getDataSource().getPreviewQueryTimeoutSeconds());
+        String sql = countWrapperSql(innerSql);
+        try (Connection connection = dorisClient.open();
+             PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setQueryTimeout(timeout);
+            SourceSqlDialect.bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        } catch (Exception e) {
+            log.warn("预览总数查询失败 node={}：{}", nodeId, e.getMessage());
+            return null;
         }
     }
 

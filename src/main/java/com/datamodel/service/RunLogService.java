@@ -8,8 +8,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import jakarta.annotation.PreDestroy;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -30,8 +32,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * 执行日志明细存 Doris data_model.data_model_run_log：
  * Unique Key(flow_run_id, id, create_time) + 按天动态分区（保留 30 天）；
- * 写入走 Stream Load group_commit:async_mode，由 Doris 合并，不自研批处理。
- * 写入失败只告警（每个 run 只告警一次），绝不阻断任务。
+ * 日志先进入内存缓冲，默认每 5 秒合并成一次 Stream Load group_commit:async_mode；
+ * 缓冲为空时不做任何导入。写入失败只告警（每个 run 只告警一次），绝不阻断任务。
  */
 @Service
 public class RunLogService {
@@ -83,9 +85,14 @@ public class RunLogService {
     /** 高 44 位毫秒时间 + 低 20 位进程内序号，避免与迁移来的小 id 冲突。 */
     private final AtomicLong idSeq = new AtomicLong(System.currentTimeMillis() * 1000L);
     private final Set<Long> warnedRuns = ConcurrentHashMap.newKeySet();
+    /** 待导入日志；由 write 追加、定时 flush 整体取出，避免每行一次 Stream Load。 */
+    private final List<BufferedLog> buffer = new ArrayList<>();
 
     public RunLogService(DorisClient dorisClient) {
         this.dorisClient = dorisClient;
+    }
+
+    private record BufferedLog(Long runId, String line) {
     }
 
     /** 幂等建表；Doris 不可达时抛出，由启动初始化记录告警。 */
@@ -97,19 +104,51 @@ public class RunLogService {
         return dorisClient.tableExists(TABLE);
     }
 
-    /** 每条日志一次 Stream Load（group_commit:async_mode）；失败只告警一次，不阻断任务。 */
+    /** 日志只入内存缓冲，由定时任务合并导入；失败在上报批次时统一告警，不阻断任务。 */
     public void write(Long runId, String nodeId, String level, String message) {
         long id = idSeq.incrementAndGet();
         String line = line(id, runId, LocalDateTime.now(), nodeId, level, message);
+        synchronized (buffer) {
+            buffer.add(new BufferedLog(runId, line));
+        }
+    }
+
+    /**
+     * 默认每 5 秒把缓冲中的日志合并成一次 Stream Load；缓冲为空直接返回，不产生导入请求。
+     * 单批过大时仍由 group_commit 合并，避免长时间占用内存。
+     */
+    @Scheduled(fixedDelayString = "${app.run-log.flush-interval-ms:5000}")
+    public void flush() {
+        List<BufferedLog> batch;
+        synchronized (buffer) {
+            if (buffer.isEmpty()) {
+                return;
+            }
+            batch = new ArrayList<>(buffer);
+            buffer.clear();
+        }
+        StringBuilder body = new StringBuilder(batch.size() * 160);
+        for (BufferedLog item : batch) {
+            body.append(item.line());
+        }
         try {
-            dorisClient.streamLoadGroupCommit(TABLE, line.getBytes(StandardCharsets.UTF_8),
+            dorisClient.streamLoadGroupCommit(TABLE,
+                    body.toString().getBytes(StandardCharsets.UTF_8),
                     JSON_PATHS, STREAM_LOAD_TIMEOUT_SECONDS);
         } catch (RuntimeException e) {
-            if (warnedRuns.add(runId)) {
-                log.warn("写入 Doris 执行日志失败 run={}（后续失败不再重复告警）：{}", runId,
-                        safe(e.getMessage()));
+            for (BufferedLog item : batch) {
+                if (item.runId() != null && warnedRuns.add(item.runId())) {
+                    log.warn("写入 Doris 执行日志失败 run={}（后续失败不再重复告警）：{}", item.runId(),
+                            safe(e.getMessage()));
+                }
             }
         }
+    }
+
+    /** 停机前把缓冲日志刷出，避免最后几秒的日志丢失；失败只告警。 */
+    @PreDestroy
+    public void flushOnShutdown() {
+        flush();
     }
 
     /** 按 run + 节点读取；异步提交可能尚不可见，查不到或查询失败返回空列表，不报 500。 */

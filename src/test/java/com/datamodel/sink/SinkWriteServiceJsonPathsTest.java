@@ -57,6 +57,19 @@ class SinkWriteServiceJsonPathsTest {
     }
 
     @Test
+    void jsonPathsAndBodyKeysUseRenamedTargetColumn() {
+        SinkConfig config = new SinkConfig();
+        config.setFieldMapping(Arrays.asList(
+                new SinkField("order_id", "order_no", "BIGINT"),
+                new SinkField("customer_name", "customer", "VARCHAR(20)")));
+
+        assertEquals(Arrays.asList("$.order_no", "$.customer"),
+                SinkWriteService.dorisJsonPaths(config, Arrays.asList("order_no", "customer")));
+        assertArrayEquals(new String[]{"order_no", "customer"},
+                SinkWriteService.jsonBodyKeys(config, Arrays.asList("order_no", "customer")));
+    }
+
+    @Test
     void jsonBodyKeysUsePhysicalColumnCase() {
         SinkConfig config = new SinkConfig();
         config.setFieldMapping(Arrays.asList(

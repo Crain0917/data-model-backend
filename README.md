@@ -16,6 +16,7 @@ Spring Boot 单体后端。已完成 **M1 数据源域**（CRUD、连通性测�
 | MySQL Connector/J | 8.0.33 | 业务数据源 MySQL、Doris（`com.mysql:mysql-connector-j`） |
 | DmJdbcDriver18 | 8.1.3.62 | 元数据库达梦 DM8、DM8 数据源 |
 | Oracle JDBC (ojdbc11) | 23.5.0.24.07 | Oracle 数据源（runtime） |
+| Oracle NLS (orai18n) | 23.5.0.24.07 | Oracle 服务端字符集为 ZHS16GBK 等非 Unicode 时必需（runtime） |
 | H2 | 2.2.224 | 仅 `local` 配置自测 |
 | Maven | 3.6+ | 构建 |
 
@@ -205,6 +206,7 @@ java -jar target/data-model-backend.jar --spring.profiles.active=local
 | POST | `/api/flow/{id}/run` | 异步执行整任务，返回 202 `{runId}`；已有 RUNNING 返回 `4005` |
 | POST | `/api/flow/{id}/node/{nodeId}/run` | 异步执行单节点（含上游），返回 202 `{runId}` |
 | POST | `/api/flow/{id}/node/{nodeId}/sql` | **SQL 预览**，返回 `{sql,params,displaySql,dialect,upstreamMissing}` |
+| POST | `/api/flow/{id}/node/{nodeId}/data` | **数据预览**（只读），返回 `{columns,rows,total,truncated,...}`；`total` 为不受预览条数限制的结果总数，统计失败时省略 |
 | GET | `/api/flow/{id}/runs?page=&size=` | 执行记录列表 |
 | GET | `/api/flow-run/{runId}` | 一次执行详情（按拓扑顺序返回节点） |
 | GET | `/api/flow-run/{runId}/node/{nodeId}/logs` | 节点 SQL、参数化 SQL 与逐行日志 |
@@ -339,6 +341,8 @@ curl -s -X POST "$BASE/api/data-source" \
 Doris 表/字段分别使用 `SHOW TABLES`、`SHOW COLUMNS`。
 
 > **Doris 兼容性**：DORIS 数据源的 JDBC URL 默认不附加 `useCursorFetch=true` / `defaultFetchSize`（二者会隐式开启 `useServerPrepStmts`，在 Doris 2.1.10 上触发 FE `ArrayIndexOutOfBoundsException`）；MYSQL 数据源保持原默认值，确有需要可通过 `extraParams` 显式开启。Doris 侧按前缀查表不使用 `LIKE ... ESCAPE`（2.1.10 不支持），前缀中的 `_` / `%` 仍按默认反斜杠规则转义。
+>
+> 节点 SQL 生成按计算层版本自动选择写法：启动后通过 `SELECT @@version_comment` 探测并缓存 5 分钟（`DorisVersionService`）。4.x 的列转行使用多数组 `UNNEST(arr1, arr2) AS t(a,b)`；2.1.x 不支持该写法，自动降级为每个值字段一个 `SELECT ... UNION ALL`。分段拆行统一使用 `ARRAY(CAST(NULL AS STRING))` 而非 `ARRAY(NULL)`，避免 2.1.x 无法推断数组元素类型。版本探测失败时按 4.x 语法处理。
 
 ### 7.9 Oracle 数据源
 
@@ -358,6 +362,8 @@ curl -s -X POST "$BASE/api/data-source" \
     "extraParams":"{\"schema\":\"APP\"}"
   }'
 ```
+
+运行时已引入与 ojdbc11 同版本的 `com.oracle.database.nls:orai18n`：Oracle 服务端字符集为 ZHS16GBK 等非 Unicode 时，驱动必须依赖该包做 NLS 转换，缺失会报 `ORA-17056: Non-supported character set`。
 
 当前环境没有现网 Oracle 实例：URL/驱动/元数据/分页由单测覆盖（`JdbcUrlBuilderTest`、`JdbcConnectorOracleMetadataTest`、`SourceSchemaResolverTest`、`NodeDataServiceLimitClauseTest`），驱动可加载并真实发起连接（无监听时报 `ORA-12541`）；真实 Oracle 同步待有实例后补验。
 
@@ -403,5 +409,5 @@ mvn test
 2. **Oracle 未连真实实例**：类型映射、URL、驱动、元数据与分页有单测；本环境无 Oracle 服务，真实连接仅验证到驱动加载/`ORA-12541`，同步链路待有实例后补验。DM8 元数据与数据源已在 192.168.10.13 实测。
 3. **物理表与设计 DDL 不一致**：详见第 5 节；M3 新增的 `data_model_table_registry`、`data_model_sync_log` 见 `docs/schema-m3.sql`，应用只幂等建新表，不改既有表。
 4. **WebSocket 进度推送未实现**：执行状态通过 `GET /api/flow-run/{runId}` 轮询。
-5. **节点数据预览（§3.8）未实现**：v1 先提供 SQL 预览 `/sql` 与执行结果行数。
+5. **执行日志批量写入**：`RunLogService` 先写内存缓冲，默认每 5 秒合并一次 Stream Load（`app.run-log.flush-interval-ms`，可用环境变量 `APP_RUN_LOG_FLUSH_INTERVAL_MS` 覆盖）；缓冲为空不发起导入，停机前会兜底刷出。日志可见性因此最多延迟一个刷写周期。
 6. 登录鉴权、操作审计未实现（v1 规划默认无登录）。

@@ -76,6 +76,13 @@
             <version>${ojdbc.version}</version>
             <scope>runtime</scope>
         </dependency>
+        <!-- Oracle 服务端字符集为 ZHS16GBK 等非 Unicode 时必须的 NLS 转换包，缺失会报 ORA-17056 -->
+        <dependency>
+            <groupId>com.oracle.database.nls</groupId>
+            <artifactId>orai18n</artifactId>
+            <version>${ojdbc.version}</version>
+            <scope>runtime</scope>
+        </dependency>
         <!-- 本地自测（local profile）使用；生产走 MySQL -->
         <dependency>
             <groupId>com.h2database</groupId>

@@ -57,4 +57,17 @@ class SinkSqlPlannerTest {
         assertTrue(SinkSqlPlanner.isHidden("__dm_sink_seq"));
         assertFalse(SinkSqlPlanner.isHidden("id"));
     }
+
+    @Test
+    void targetColumnsUseRenamedOutputFieldNames() {
+        SinkConfig config = config(null);
+        config.setFieldMapping(Arrays.asList(
+                new SinkField("order_id", "order_no", "BIGINT"),
+                new SinkField("status", "state", "VARCHAR(20)")));
+
+        assertEquals(Arrays.asList("order_no", "state"), SinkSqlPlanner.targetColumns(config));
+        // 读取 SQL 仍取源字段名。
+        assertTrue(SinkSqlPlanner.plan("dm_src", config).getSql()
+                .startsWith("SELECT `order_id`, `status`, `__dm_rowid`"));
+    }
 }

@@ -2,6 +2,8 @@ package com.datamodel.sql;
 
 import com.datamodel.common.BizException;
 import com.datamodel.service.doris.DorisNameSanitizer;
+import com.datamodel.service.doris.DorisVersionService;
+import com.datamodel.service.doris.TypeMappingRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -269,6 +271,32 @@ class SqlBuilderFactoryTest {
         assertTrue(result.getSql().contains("`a`.`status`"), result.getSql());
         assertTrue(result.getSql().contains("SUM(`a`.`amt`) AS `total`"), result.getSql());
         assertTrue(result.getSql().contains("GROUP BY `a`.`status`"), result.getSql());
+    }
+
+    @Test
+    void groupByMedianUsesPercentileOnLegacyDoris() throws Exception {
+        DorisVersionService legacy = new DorisVersionService(null) {
+            @Override
+            public boolean isBefore4() {
+                return true;
+            }
+        };
+        SqlBuilderFactory legacyFactory = new SqlBuilderFactory(new DorisNameSanitizer(), null,
+                new TypeMappingRegistry(), null, legacy);
+        String nodes = source("s1", 1, "orders",
+                field("status", "VARCHAR") + "," + field("amt", "DECIMAL")) + ","
+                + "{\"id\":\"g1\",\"type\":\"groupBy\",\"data\":{\"config\":{"
+                + "\"alias\":\"a\",\"globalAgg\":false,"
+                + "\"groupBy\":[{\"field\":\"status\",\"alias\":\"status\"}],"
+                + "\"aggregates\":[{\"field\":\"amt\",\"fn\":\"MEDIAN\",\"alias\":\"med\"}]}}}";
+        JsonNode dag = dag(nodesEdges(nodes, edge("e1", "s1", "g1", "in-0")));
+
+        String legacySql = legacyFactory.build(dag, 101L, "g1").getSql();
+        assertTrue(legacySql.contains("PERCENTILE(`a`.`amt`, 0.5) AS `med`"), legacySql);
+        assertFalse(legacySql.contains("MEDIAN("), legacySql);
+
+        String currentSql = factory.build(dag, 101L, "g1").getSql();
+        assertTrue(currentSql.contains("MEDIAN(`a`.`amt`) AS `med`"), currentSql);
     }
 
     @Test
@@ -1394,7 +1422,8 @@ class SqlBuilderFactoryTest {
                 + "\"dropEmpty\":false,\"positionOutput\":\"tag_index\"}"), 101L, "x1");
         String sql = result.getSql();
         assertTrue(sql.contains("LATERAL VIEW posexplode(IF(`a`.`tags` IS NULL OR "
-                + "`a`.`tags` = '', ARRAY(NULL), SPLIT_BY_STRING(`a`.`tags`, ',')))"), sql);
+                + "`a`.`tags` = '', ARRAY(CAST(NULL AS STRING)), "
+                + "SPLIT_BY_STRING(`a`.`tags`, ',')))"), sql);
         assertTrue(sql.contains("TRIM(`__dm_val`) AS `tag`"), sql);
         assertTrue(sql.contains("(`__dm_pos` + 1) AS `tag_index`"), sql);
         assertEquals(8, result.getOutputColumns().size());
@@ -1701,6 +1730,37 @@ class SqlBuilderFactoryTest {
         assertEquals("STRING", result.getOutputColumns().get(2).getDorisType());
         assertEquals("val", result.getOutputColumns().get(3).getName());
         assertEquals("STRING", result.getOutputColumns().get(3).getDorisType());
+    }
+
+    @Test
+    void columnsToRowsUsesUnionAllOnLegacyDoris() throws Exception {
+        DorisVersionService legacy = new DorisVersionService(null) {
+            @Override
+            public boolean isBefore4() {
+                return true;
+            }
+        };
+        SqlBuilderFactory legacyFactory = new SqlBuilderFactory(new DorisNameSanitizer(), null,
+                new TypeMappingRegistry(), null, legacy);
+        SqlBuildResult result = legacyFactory.build(opsDag("columns_to_rows", "p1", "{"
+                + "\"alias\":\"a\",\"keepFields\":[\"uid\",\"city\"],"
+                + "\"valueFields\":[{\"field\":\"amount\",\"label\":\"AMT\"},"
+                + "{\"field\":\"uid\",\"label\":\"UID\"}],"
+                + "\"nameOutput\":\"metric\",\"valueOutput\":\"val\","
+                + "\"valueType\":\"STRING\",\"skipNull\":true}"), 101L, "p1");
+        String sql = result.getSql();
+        assertFalse(sql.contains("UNNEST"), sql);
+        assertTrue(sql.contains("'AMT' AS `metric`"), sql);
+        assertTrue(sql.contains("'UID' AS `metric`"), sql);
+        assertTrue(sql.contains("CAST(CAST(`a`.`amount` AS STRING) AS STRING) AS `val`"), sql);
+        assertTrue(sql.contains("\nUNION ALL\n"), sql);
+        assertTrue(sql.contains("WHERE `a`.`amount` IS NOT NULL"), sql);
+        assertTrue(sql.contains("WHERE `a`.`uid` IS NOT NULL"), sql);
+        assertTrue(sql.indexOf("'AMT'") < sql.indexOf("UNION ALL"), sql);
+
+        assertEquals(4, result.getOutputColumns().size());
+        assertEquals("metric", result.getOutputColumns().get(2).getName());
+        assertEquals("val", result.getOutputColumns().get(3).getName());
     }
 
     @Test

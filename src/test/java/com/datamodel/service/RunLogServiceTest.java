@@ -53,22 +53,28 @@ class RunLogServiceTest {
     }
 
     @Test
-    void writeSendsOneJsonLineViaGroupCommit() throws Exception {
+    void writeBuffersUntilFlushThenSendsOneBatch() throws Exception {
         service.write(88L, "n1", "INFO", "开始执行");
+        service.write(88L, "n1", "INFO", "第二步");
+
+        verify(dorisClient, never()).streamLoadGroupCommit(anyString(), any(byte[].class),
+                anyList(), anyInt());
+
+        service.flush();
 
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> paths = ArgumentCaptor.forClass(List.class);
-        verify(dorisClient).streamLoadGroupCommit(eq(RunLogService.TABLE), body.capture(),
-                paths.capture(), anyInt());
+        verify(dorisClient, times(1)).streamLoadGroupCommit(eq(RunLogService.TABLE),
+                body.capture(), paths.capture(), anyInt());
 
         assertEquals(List.of("$.flow_run_id", "$.id", "$.create_time", "$.node_id",
                 "$.level", "$.message"), paths.getValue());
         String text = new String(body.getValue(), StandardCharsets.UTF_8);
         assertTrue(text.endsWith("\n"));
-        assertEquals(1, text.strip().split("\n").length, "每条日志一次 Stream Load");
+        assertEquals(2, text.strip().split("\n").length, "缓冲中的日志合并为一次 Stream Load");
 
-        JsonNode node = mapper.readTree(text.strip());
+        JsonNode node = mapper.readTree(text.strip().split("\n")[0]);
         assertEquals(88L, node.get("flow_run_id").asLong());
         assertEquals("n1", node.get("node_id").asText());
         assertEquals("INFO", node.get("level").asText());
@@ -78,8 +84,18 @@ class RunLogServiceTest {
     }
 
     @Test
+    void flushWithoutBufferedLogsDoesNotImport() {
+        service.flush();
+
+        verify(dorisClient, never()).streamLoadGroupCommit(anyString(), any(byte[].class),
+                anyList(), anyInt());
+    }
+
+    @Test
     void writeNullNodeAndBlankLevelAreNormalized() throws Exception {
         service.write(89L, null, " ", null);
+
+        service.flush();
 
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(dorisClient).streamLoadGroupCommit(eq(RunLogService.TABLE), body.capture(),
@@ -91,14 +107,26 @@ class RunLogServiceTest {
     }
 
     @Test
-    void writeFailureDoesNotThrow() {
+    void flushFailureDoesNotThrowAndDropsFailedBatch() {
         doThrow(new BizException(ErrorCode.DORIS_EXEC_FAILED, "doris down"))
                 .when(dorisClient).streamLoadGroupCommit(anyString(), any(byte[].class),
                         anyList(), anyInt());
 
         service.write(90L, "n1", "ERROR", "写日志也会失败");
-        service.write(90L, "n1", "ERROR", "同一 run 只告警一次");
-        verify(dorisClient, times(2)).streamLoadGroupCommit(anyString(), any(byte[].class),
+        service.flush();
+        service.flush();
+
+        verify(dorisClient, times(1)).streamLoadGroupCommit(anyString(), any(byte[].class),
+                anyList(), anyInt());
+    }
+
+    @Test
+    void flushOnShutdownWritesPendingLogs() {
+        service.write(91L, "n1", "INFO", "最后一行");
+
+        service.flushOnShutdown();
+
+        verify(dorisClient, times(1)).streamLoadGroupCommit(anyString(), any(byte[].class),
                 anyList(), anyInt());
     }
 

@@ -111,6 +111,71 @@ class SinkDdlBuilderTest {
     }
 
     @Test
+    void dorisColumnCommentUsesFieldCommentAndEscapesQuotes() {
+        SinkConfig config = config("DORIS");
+        config.setFieldMapping(Arrays.asList(
+                new SinkField("id", "id", "BIGINT", "客户's 编号"),
+                new SinkField("name", "name", "VARCHAR(20)", "客户名称")));
+
+        String ddl = SinkDdlBuilder.buildCreateTable(config, "`testdb`.`qa_sink_b37`");
+
+        assertTrue(ddl.contains("`id` BIGINT COMMENT '客户''s 编号'"));
+        assertTrue(ddl.contains("`name` VARCHAR(20) COMMENT '客户名称'"));
+        // 字段注释只影响 COMMENT，不改变物理列名。
+        assertFalse(ddl.contains("`客户's 编号`"));
+    }
+
+    @Test
+    void dorisDdlUsesRenamedTargetAsPhysicalColumn() {
+        SinkConfig config = config("DORIS");
+        config.setFieldMapping(Arrays.asList(
+                new SinkField("order_id", "order_no", "BIGINT", "订单编号"),
+                new SinkField("customer_name", "customer", "VARCHAR(20)", "客户名称")));
+
+        String ddl = SinkDdlBuilder.buildCreateTable(config, "`testdb`.`qa_sink_b37`");
+
+        assertTrue(ddl.contains("`order_no` BIGINT COMMENT '订单编号'"));
+        assertTrue(ddl.contains("`customer` VARCHAR(20) COMMENT '客户名称'"));
+        // 源字段名只用于读取上游，不进入目标表结构。
+        assertFalse(ddl.contains("`order_id`"));
+        assertFalse(ddl.contains("`customer_name`"));
+    }
+
+    @Test
+    void dorisUniqueKeyUsesRenamedTargetColumn() {
+        SinkConfig config = config("DORIS");
+        config.setTableModel(SinkConfig.UNIQUE);
+        config.setTableModelExplicit(true);
+        config.setKeyColumns(Arrays.asList("order_no"));
+        config.setFieldMapping(Arrays.asList(
+                new SinkField("order_id", "order_no", "BIGINT", "订单编号"),
+                new SinkField("customer_name", "customer", "VARCHAR(20)", "客户名称")));
+
+        String ddl = SinkDdlBuilder.buildCreateTable(config, "`testdb`.`qa_sink_b37`");
+
+        assertTrue(ddl.contains("`order_no` BIGINT NOT NULL COMMENT '订单编号'"));
+        assertTrue(ddl.contains("UNIQUE KEY(`order_no`)"));
+        assertTrue(ddl.contains("DISTRIBUTED BY HASH(`order_no`) BUCKETS 1"));
+        assertFalse(ddl.contains("`order_id`"));
+    }
+
+    @Test
+    void dorisUniqueKeysAlsoCarryFieldComment() {
+        SinkConfig config = config("DORIS");
+        config.setTableModel(SinkConfig.UNIQUE);
+        config.setTableModelExplicit(true);
+        config.setKeyColumns(Arrays.asList("id"));
+        config.setFieldMapping(Arrays.asList(
+                new SinkField("id", "id", "BIGINT", "订单编号"),
+                new SinkField("name", "name", "VARCHAR(20)", "客户名称")));
+
+        String ddl = SinkDdlBuilder.buildCreateTable(config, "`testdb`.`qa_sink_b37`");
+
+        assertTrue(ddl.contains("`id` BIGINT NOT NULL COMMENT '订单编号'"));
+        assertTrue(ddl.contains("`name` VARCHAR(20) NULL COMMENT '客户名称'"));
+    }
+
+    @Test
     void dm8MapsStringToText() {
         SinkConfig config = config("DM8");
         config.setFieldMapping(Arrays.asList(

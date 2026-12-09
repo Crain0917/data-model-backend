@@ -11,6 +11,9 @@ public class NodeDataPreviewResponse {
     private List<ColumnInfo> columns = new ArrayList<>();
     private List<List<Object>> rows = new ArrayList<>();
     private boolean truncated;
+    /** 结果总行数（不受 limit 截断影响）；统计失败时为 null。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Long total;
     private String source;
     private String sql;
     private String displaySql;
@@ -44,6 +47,14 @@ public class NodeDataPreviewResponse {
 
     public void setTruncated(boolean truncated) {
         this.truncated = truncated;
+    }
+
+    public Long getTotal() {
+        return total;
+    }
+
+    public void setTotal(Long total) {
+        this.total = total;
     }
 
     public String getSource() {

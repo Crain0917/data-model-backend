@@ -119,22 +119,26 @@ public class SinkConfigParser {
                         ? actualSource : field.getTarget().trim();
                 if (!TARGET_COLUMN.matcher(target).matches()) {
                     throw invalid(config.getNodeId(), "FIELD_TARGET_INVALID",
-                            "目标字段只能包含字母、数字和下划线：" + target);
+                            "输出字段名称只能包含字母、数字和下划线：" + target);
                 }
                 if (HIDDEN_COLUMNS.contains(target.toLowerCase(Locale.ROOT))) {
                     throw invalid(config.getNodeId(), "FIELD_TARGET_HIDDEN",
-                            "目标字段不能使用内部列名：" + target);
+                            "输出字段名称不能使用内部列名：" + target);
                 }
                 if (!targets.add(target.toLowerCase(Locale.ROOT))) {
-                    throw invalid(config.getNodeId(), "FIELD_TARGET_DUPLICATE", "目标字段重复：" + target);
+                    throw invalid(config.getNodeId(), "FIELD_TARGET_DUPLICATE",
+                            "输出字段名称重复：" + target);
                 }
                 String type = field.getType();
                 if (type == null || type.trim().isEmpty()) {
                     type = upstream == null ? "STRING" : upstream.getDorisType();
                 }
-                String comment = upstream != null && upstream.getComment() != null
-                        && !upstream.getComment().trim().isEmpty()
-                        ? upstream.getComment() : field.getComment();
+                // “字段注释”优先；未填时才继承上游字段注释，最后回退目标列名。
+                String comment = field.getComment() != null && !field.getComment().trim().isEmpty()
+                        ? field.getComment().trim()
+                        : (upstream != null && upstream.getComment() != null
+                                && !upstream.getComment().trim().isEmpty()
+                                ? upstream.getComment() : target);
                 resolved.add(new SinkField(actualSource, target, type, comment));
             }
         }
@@ -224,14 +228,31 @@ public class SinkConfigParser {
             return fields;
         }
         for (JsonNode item : array) {
-            String source = item.path("source").asText(item.path("field").asText(""));
-            String target = item.path("target").asText(source);
-            String type = item.path("type").asText(null);
-            String comment = item.path("comment").asText(null);
-            fields.add(new SinkField(source == null ? "" : source.trim(),
-                    target == null ? "" : target.trim(), type, comment));
+            String source = textOrNull(item, "source");
+            if (source == null) {
+                source = textOrNull(item, "field");
+            }
+            String target = textOrNull(item, "target");
+            String type = textOrNull(item, "type");
+            // “字段注释”落到 comment；兼容旧客户端用 outputName 提交。
+            String comment = textOrNull(item, "comment");
+            if (comment == null) {
+                comment = textOrNull(item, "outputName");
+            }
+            fields.add(new SinkField(source == null ? "" : source,
+                    target == null ? "" : target, type, comment));
         }
         return fields;
+    }
+
+    /** 读取字段映射中的文本值：缺失、JSON null、非标量或空白统一返回 null。 */
+    private static String textOrNull(JsonNode item, String field) {
+        JsonNode value = item == null ? null : item.get(field);
+        if (value == null || value.isNull() || !value.isValueNode()) {
+            return null;
+        }
+        String text = value.asText("").trim();
+        return text.isEmpty() ? null : text;
     }
 
     /**

@@ -5,6 +5,7 @@ import com.datamodel.common.ErrorCode;
 import com.datamodel.domain.DataSourceEntity;
 import com.datamodel.service.DataSourceService;
 import com.datamodel.service.doris.DorisNameSanitizer;
+import com.datamodel.service.doris.DorisVersionService;
 import com.datamodel.service.doris.SourceTableNameService;
 import com.datamodel.service.doris.TypeMappingRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -33,27 +34,42 @@ public class SqlBuilderFactory {
     private final SourceTableNameService sourceTableNameService;
     private final TypeMappingRegistry typeMappingRegistry;
     private final DataSourceService dataSourceService;
+    private final DorisVersionService dorisVersionService;
     /** 数据源方言缓存：类型归一化按数据源只解析一次。 */
     private final Map<Long, String> dialectCache = new ConcurrentHashMap<>();
 
     public SqlBuilderFactory(DorisNameSanitizer nameSanitizer) {
-        this(nameSanitizer, null, new TypeMappingRegistry(), null);
+        this(nameSanitizer, null, new TypeMappingRegistry(), null, null);
     }
 
     public SqlBuilderFactory(DorisNameSanitizer nameSanitizer,
                              SourceTableNameService sourceTableNameService) {
-        this(nameSanitizer, sourceTableNameService, new TypeMappingRegistry(), null);
+        this(nameSanitizer, sourceTableNameService, new TypeMappingRegistry(), null, null);
+    }
+
+    public SqlBuilderFactory(DorisNameSanitizer nameSanitizer,
+                             SourceTableNameService sourceTableNameService,
+                             TypeMappingRegistry typeMappingRegistry,
+                             DataSourceService dataSourceService) {
+        this(nameSanitizer, sourceTableNameService, typeMappingRegistry, dataSourceService, null);
     }
 
     @Autowired
     public SqlBuilderFactory(DorisNameSanitizer nameSanitizer,
                              SourceTableNameService sourceTableNameService,
                              TypeMappingRegistry typeMappingRegistry,
-                             DataSourceService dataSourceService) {
+                             DataSourceService dataSourceService,
+                             DorisVersionService dorisVersionService) {
         this.nameSanitizer = nameSanitizer;
         this.sourceTableNameService = sourceTableNameService;
         this.typeMappingRegistry = typeMappingRegistry;
         this.dataSourceService = dataSourceService;
+        this.dorisVersionService = dorisVersionService;
+    }
+
+    /** 2.1.x 等旧版本 Doris 走通用 SQL 写法；无版本信息时保持 4.x 原路径。 */
+    private boolean legacyDoris() {
+        return dorisVersionService != null && dorisVersionService.isBefore4();
     }
 
     /** 按数据源方言归一化字段类型；拿不到数据源时按 Doris 规则兜底。 */
@@ -433,6 +449,9 @@ public class SqlBuilderFactory {
                     agg = "COUNT(*)";
                 } else if ("COUNT_DISTINCT".equals(fn)) {
                     agg = "COUNT(DISTINCT " + Identifiers.ref(alias, field, q) + ")";
+                } else if ("MEDIAN".equals(fn) && legacyDoris()) {
+                    // 2.1.10 无 MEDIAN 聚合，PERCENTILE(col, 0.5) 为精确等价
+                    agg = "PERCENTILE(" + Identifiers.ref(alias, field, q) + ", 0.5)";
                 } else {
                     agg = fn + "(" + Identifiers.ref(alias, field, q) + ")";
                 }
@@ -1638,7 +1657,8 @@ public class SqlBuilderFactory {
         String valAlias = uniqueAlias(upCols, "__dm_val", taken);
 
         String ref = Identifiers.ref(alias, sourceColumn.getName(), q);
-        String arrayExpr = "IF(" + ref + " IS NULL OR " + ref + " = '', ARRAY(NULL), "
+        // 显式 STRING 类型：ARRAY(NULL) 在 2.1.x 无法推断数组元素类型。
+        String arrayExpr = "IF(" + ref + " IS NULL OR " + ref + " = '', ARRAY(CAST(NULL AS STRING)), "
                 + "SPLIT_BY_STRING(" + ref + ", " + stringLiteral(delimiter) + "))";
         String valueExpr = trim
                 ? "TRIM(" + Identifiers.quote(valAlias, q) + ")"
@@ -2361,6 +2381,10 @@ public class SqlBuilderFactory {
         ColumnsToRowsConfig config = parseColumnsToRows(node);
         validateColumnsToRows(node, config, upCols);
 
+        if (legacyDoris()) {
+            return buildColumnsToRowsUnion(upTable, alias, upCols, config, q);
+        }
+
         List<String> selects = new ArrayList<>();
         for (OutputColumn keep : upCols) {
             if (containsColumnName(config.keepFields, keep.getName())) {
@@ -2391,6 +2415,46 @@ public class SqlBuilderFactory {
         SqlBuildResult r = new SqlBuildResult();
         r.setSql(sql.toString());
         r.setDisplaySql(sql.toString());
+        return r;
+    }
+
+    /**
+     * Doris 2.1.x 不支持多数组 UNNEST(arr1, arr2) AS t(a,b)，
+     * 改用每个值字段一个 SELECT 的 UNION ALL，语义与 4.x 的 UNNEST 展开一致。
+     */
+    private SqlBuildResult buildColumnsToRowsUnion(String upTable, String alias,
+                                                   List<OutputColumn> upCols,
+                                                   ColumnsToRowsConfig config,
+                                                   Identifiers.QuoteStyle q) {
+        List<String> keepRefs = new ArrayList<>();
+        for (OutputColumn keep : upCols) {
+            if (containsColumnName(config.keepFields, keep.getName())) {
+                keepRefs.add(Identifiers.ref(alias, keep.getName(), q));
+            }
+        }
+        List<String> branches = new ArrayList<>();
+        for (ValueFieldSpec spec : config.valueFields) {
+            OutputColumn column = findColumn(upCols, spec.field);
+            String colRef = Identifiers.ref(alias, column.getName(), q);
+            List<String> selects = new ArrayList<>(keepRefs);
+            selects.add(stringLiteral(spec.label) + " AS "
+                    + Identifiers.quote(config.nameOutput, q));
+            // 与 4.x 路径一致：先转 STRING 再转目标类型，NULL 保持 NULL。
+            selects.add("CAST(CAST(" + colRef + " AS STRING) AS " + config.valueType
+                    + ") AS " + Identifiers.quote(config.valueOutput, q));
+            StringBuilder branch = new StringBuilder("SELECT\n  ")
+                    .append(String.join(",\n  ", selects))
+                    .append("\nFROM ").append(upTable).append(" AS ")
+                    .append(Identifiers.quote(alias, q));
+            if (config.skipNull) {
+                branch.append("\nWHERE ").append(colRef).append(" IS NOT NULL");
+            }
+            branches.add(branch.toString());
+        }
+        String sql = String.join("\nUNION ALL\n", branches);
+        SqlBuildResult r = new SqlBuildResult();
+        r.setSql(sql);
+        r.setDisplaySql(sql);
         return r;
     }
 

@@ -32,6 +32,11 @@ spring:
   web:
     resources:
       add-mappings: false
+  task:
+    scheduling:
+      # 日志 5 秒批量刷写与导出轮询共用调度器，避免相互阻塞
+      pool:
+        size: ${TASK_SCHEDULING_POOL_SIZE:4}
 
 mybatis-plus:
   configuration:

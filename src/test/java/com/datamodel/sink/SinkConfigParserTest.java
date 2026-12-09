@@ -101,6 +101,113 @@ class SinkConfigParserTest {
     }
 
     @Test
+    void sinkFieldCommentWinsOverUpstreamComment() throws Exception {
+        SinkConfig config = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\",\"fieldMapping\":["
+                + "{\"source\":\"id\",\"target\":\"id\",\"comment\":\"订单编号\"}]}"));
+        parser.resolve(config, Collections.singletonList(
+                new OutputColumn("id", "BIGINT", "上游编号")));
+        assertEquals("订单编号", config.getFieldMapping().get(0).getComment());
+
+        // 未填写字段注释时继承上游注释。
+        SinkConfig blank = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\",\"fieldMapping\":["
+                + "{\"source\":\"id\",\"target\":\"id\"}]}"));
+        parser.resolve(blank, Collections.singletonList(
+                new OutputColumn("id", "BIGINT", "上游编号")));
+        assertEquals("上游编号", blank.getFieldMapping().get(0).getComment());
+    }
+
+    @Test
+    void fieldCommentFlowsToDorisColumnComment() throws Exception {
+        SinkConfig config = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"qa_sink_name\","
+                + "\"fieldMapping\":[{\"source\":\"order_id\",\"target\":\"order_id\","
+                + "\"type\":\"BIGINT\",\"comment\":\"订单编号\"}]}"));
+        parser.resolve(config, Collections.singletonList(
+                new OutputColumn("order_id", "BIGINT", "上游订单主键")));
+
+        String ddl = SinkDdlBuilder.buildCreateTable(config, "`testdb`.`qa_sink_name`");
+
+        // 物理列名取输出字段名称（target），字段注释进入 Doris 列 COMMENT。
+        assertTrue(ddl.contains("`order_id` BIGINT COMMENT '订单编号'"));
+        assertTrue(ddl.contains("`order_id` BIGINT"));
+        assertFalse(ddl.contains("上游订单主键"));
+    }
+
+    @Test
+    void editedTargetBecomesPhysicalColumnName() throws Exception {
+        SinkConfig config = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"qa_sink_name\","
+                + "\"fieldMapping\":[{\"source\":\"order_id\",\"target\":\"order_no\","
+                + "\"type\":\"BIGINT\",\"comment\":\"订单编号\"}]}"));
+        parser.resolve(config, Collections.singletonList(
+                new OutputColumn("order_id", "BIGINT", "上游订单主键")));
+
+        SinkField field = config.getFieldMapping().get(0);
+        assertEquals("order_id", field.getSource());
+        assertEquals("order_no", field.getTarget());
+        assertEquals("订单编号", field.getComment());
+    }
+
+    @Test
+    void blankTargetFallsBackToSource() throws Exception {
+        SinkConfig config = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fieldMapping\":[{\"source\":\"order_id\",\"target\":\"\",\"type\":\"BIGINT\"}]}"));
+        parser.resolve(config, Collections.singletonList(
+                new OutputColumn("order_id", "BIGINT")));
+
+        assertEquals("order_id", config.getFieldMapping().get(0).getTarget());
+    }
+
+    @Test
+    void targetValidationMessagesSayOutputFieldName() throws Exception {
+        SinkConfig invalid = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fieldMapping\":[{\"source\":\"a\",\"target\":\"order-no\"}]}"));
+        BizException invalidError = assertThrows(BizException.class,
+                () -> parser.resolve(invalid, Collections.emptyList()));
+        assertEquals("FIELD_TARGET_INVALID", reason(invalidError));
+        assertEquals("输出字段名称只能包含字母、数字和下划线：order-no", invalidError.getMessage());
+
+        SinkConfig hidden = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fieldMapping\":[{\"source\":\"a\",\"target\":\"__dm_rowid\"}]}"));
+        BizException hiddenError = assertThrows(BizException.class,
+                () -> parser.resolve(hidden, Collections.emptyList()));
+        assertEquals("FIELD_TARGET_HIDDEN", reason(hiddenError));
+        assertEquals("输出字段名称不能使用内部列名：__dm_rowid", hiddenError.getMessage());
+
+        SinkConfig duplicate = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fieldMapping\":[{\"source\":\"a\",\"target\":\"x\"},"
+                + "{\"source\":\"b\",\"target\":\"X\"}]}"));
+        BizException duplicateError = assertThrows(BizException.class,
+                () -> parser.resolve(duplicate, Collections.emptyList()));
+        assertEquals("FIELD_TARGET_DUPLICATE", reason(duplicateError));
+        assertEquals("输出字段名称重复：X", duplicateError.getMessage());
+    }
+
+    @Test
+    void blankOrNullFieldCommentInheritsUpstreamComment() throws Exception {
+        SinkConfig blank = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fieldMapping\":[{\"source\":\"id\",\"target\":\"id\",\"comment\":\"\"}]}"));
+        parser.resolve(blank, Collections.singletonList(
+                new OutputColumn("id", "BIGINT", "上游编号")));
+        assertEquals("上游编号", blank.getFieldMapping().get(0).getComment());
+
+        SinkConfig explicitNull = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fieldMapping\":[{\"source\":\"id\",\"target\":\"id\",\"comment\":null}]}"));
+        parser.resolve(explicitNull, Collections.singletonList(
+                new OutputColumn("id", "BIGINT", "上游编号")));
+        assertEquals("上游编号", explicitNull.getFieldMapping().get(0).getComment());
+    }
+
+    @Test
+    void legacyFieldsArraySupportsOutputName() throws Exception {
+        SinkConfig config = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\","
+                + "\"fields\":[{\"field\":\"id\",\"target\":\"id\",\"outputName\":\"编号\"}]}"));
+        parser.resolve(config, Collections.singletonList(
+                new OutputColumn("id", "BIGINT", "上游编号")));
+
+        assertEquals("id", config.getFieldMapping().get(0).getSource());
+        assertEquals("编号", config.getFieldMapping().get(0).getComment());
+    }
+
+    @Test
     void watermarkMustExistInUpstream() throws Exception {
         SinkConfig config = parser.parse(node("{\"dataSourceId\":1,\"tableName\":\"t\",\"watermarkColumn\":\"missing\"}"));
         BizException e = assertThrows(BizException.class,

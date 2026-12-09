@@ -97,8 +97,9 @@ class NodeDataServicePreviewTest {
         assertTrue(second.getSql().contains("LIMIT 20\n) AS `dm_preview` LIMIT 50"),
                 second.getSql());
 
-        verify(statement).setObject(1, "SH");
-        verify(statement).setObject(1, "GZ");
+        // 预览查询与总数查询各绑定一次同样的参数
+        verify(statement, times(2)).setObject(1, "SH");
+        verify(statement, times(2)).setObject(1, "GZ");
         assertEquals(2, first.getColumns().size());
         assertEquals("city", first.getColumns().get(0).getName());
         assertEquals(1, first.getRows().size());
@@ -256,11 +257,32 @@ class NodeDataServicePreviewTest {
 
         org.mockito.ArgumentCaptor<String> sql =
                 org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(connection).prepareStatement(sql.capture());
-        String executed = sql.getValue();
+        // 第一条为预览查询，第二条为总数计数
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        String executed = sql.getAllValues().get(0);
         assertFalse(executed.startsWith("SELECT * FROM ("), executed);
         assertTrue(executed.contains("ORDER BY `a`.`city` DESC"), executed);
         assertTrue(executed.endsWith("\nLIMIT 50"), executed);
+        assertTrue(sql.getAllValues().get(1).startsWith("SELECT COUNT(*) FROM ("),
+                sql.getAllValues().get(1));
+    }
+
+    @Test
+    void previewReturnsTotalRowCount() throws Exception {
+        ResultSet countRs = mock(ResultSet.class);
+        when(countRs.next()).thenReturn(true, false);
+        when(countRs.getLong(1)).thenReturn(42L);
+        when(statement.executeQuery()).thenReturn(resultSet, countRs);
+
+        NodeDataPreviewResponse response = service.preview(FLOW_ID, "f1",
+                request(dagJson("SH", 10), 50));
+
+        assertEquals(42L, response.getTotal());
+        org.mockito.ArgumentCaptor<String> sql =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().get(1).contains(") AS `dm_total`"),
+                sql.getAllValues().get(1));
     }
 
     private NodeDataPreviewRequest request(String dagJson, Integer limit) throws Exception {
