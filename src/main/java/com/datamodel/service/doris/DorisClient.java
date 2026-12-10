@@ -443,6 +443,25 @@ public class DorisClient {
     }
 
     /**
+     * 同一 Doris 集群指定库下表的真实行数。用于同集群源表直查的展示；
+     * 查询失败返回 null（前端不显示），绝不用 0 冒充空表。
+     */
+    public Long countRowsIn(String database, String table) {
+        DorisEndpoint endpoint = new DorisEndpoint("count", props.getHost(), props.getQueryPort(),
+                props.getHttpPort(), props.getUser(), props.getPassword(), database);
+        try (Connection c = open(endpoint); Statement st = c.createStatement()) {
+            st.setQueryTimeout(props.getTimeoutSeconds());
+            try (ResultSet rs = st.executeQuery(
+                    "SELECT COUNT(*) FROM " + qualifiedQuoted(endpoint, table))) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.warn("统计表行数失败 table={}.{}：{}", database, table, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * 单批 Stream Load。返回 Success / Publish Timeout / Label Already Exists 均视为幂等成功。
      */
     public StreamLoadResult streamLoad(String table, byte[] body, String label,

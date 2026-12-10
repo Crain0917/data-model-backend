@@ -37,6 +37,7 @@ import com.datamodel.sink.SinkWriteResult;
 import com.datamodel.sink.SinkWriteService;
 import com.datamodel.sql.Condition;
 import com.datamodel.sql.Dag;
+import com.datamodel.sql.DagEdge;
 import com.datamodel.sql.DagNode;
 import com.datamodel.sql.SqlBuildResult;
 import com.datamodel.sql.SqlBuilderFactory;
@@ -211,8 +212,9 @@ public class FlowRunService {
     }
 
     /**
-     * @param reuseUpstream true 时只执行目标 Sink 节点，直接读已物化的上游表，
-     *                      不重算上游、不重分配 __dm_rowid（M3.7 §19.5）。
+     * @param reuseUpstream true 时只执行目标节点（source 除外，仍走原逻辑），
+     *                      直接读已物化的上游表，不重算祖先。Sink 复用保留原有水位线逻辑；
+     *                      其他节点执行前先预检每个直接上游已物化（M3.7 §19.5）。
      */
     public Long startNodeRun(Long flowId, String nodeId, boolean reuseUpstream) {
         FlowEntity flow = flowService.getEntity(flowId);
@@ -226,17 +228,89 @@ public class FlowRunService {
             data.put("reason", "NODE_NOT_FOUND");
             throw new BizException(ErrorCode.DAG_INVALID, "节点不存在：" + nodeId, data);
         }
-        if (reuseUpstream && !"sink".equals(node.type())) {
-            throw new BizException(ErrorCode.PARAM_ERROR, "仅 Sink 节点支持复用上游数据重试");
-        }
         // 预检必须发生在 submit 之前：不创建 run、不占用 running 锁（D-M3.7-06）。
         if (reuseUpstream) {
-            sinkWriteService.ensureUpstreamMaterialized(flowId, dagJson, node);
+            if ("sink".equals(node.type())) {
+                // Sink 复用保持原有行为（含水位线续传与上游表结构检查）。
+                sinkWriteService.ensureUpstreamMaterialized(flowId, dagJson, node);
+            } else if (!"source".equals(node.type())) {
+                precheckUpstreamMaterialized(flowId, dag, node);
+            }
         }
         List<String> order = reuseUpstream
                 ? Collections.singletonList(nodeId)
                 : FlowValidation.executionOrder(dag, nodeId);
         return submit(flow, dagJson, dag, order, "NODE", nodeId, reuseUpstream, null);
+    }
+
+    /**
+     * 复用上游预检：目标节点的每个直接上游都必须已物化。只在创建 run 之前调用。
+     * 上游是 Source 时同集群直查检查 defaultDb 物理表，跨集群只认 READY 的 SRC 登记；
+     * 上游是非 Source 时检查其标准中间表。缺失即拒绝，绝不自动补登记或重新同步。
+     */
+    private void precheckUpstreamMaterialized(long flowId, Dag dag, DagNode node) {
+        for (DagEdge edge : dag.incoming(node.id())) {
+            DagNode upstream = dag.node(edge.getSource());
+            if (upstream == null) {
+                continue;
+            }
+            if (!isUpstreamMaterialized(flowId, upstream)) {
+                throw upstreamNotMaterialized(node, upstream);
+            }
+        }
+    }
+
+    private boolean isUpstreamMaterialized(long flowId, DagNode upstream) {
+        if ("source".equals(upstream.type())) {
+            return sourceTableMaterialized(flowId, upstream);
+        }
+        if ("sink".equals(upstream.type())) {
+            return false;
+        }
+        return dorisClient.tableExists(nameSanitizer.middleTable(flowId, upstream.id()));
+    }
+
+    private boolean sourceTableMaterialized(long flowId, DagNode source) {
+        Long dsId = source.longValue("dataSourceId");
+        String tableName = source.text("tableName", null);
+        if (dsId == null || tableName == null || tableName.trim().isEmpty()) {
+            return false;
+        }
+        DataSourceEntity ds;
+        try {
+            ds = dataSourceService.getEntity(dsId);
+        } catch (BizException e) {
+            return false;
+        }
+        if (dataSourceService.isSameDorisCluster(ds)) {
+            String db = directDatabase(ds);
+            return db == null
+                    ? dorisClient.tableExists(tableName.trim())
+                    : dorisClient.tableExistsIn(db, tableName.trim());
+        }
+        TableRegistryEntity registry = registryRepository.findSrc(flowId, dsId, tableName.trim());
+        if (registry == null || registry.getDorisTable() == null
+                || registry.getDorisTable().trim().isEmpty()
+                || !"READY".equalsIgnoreCase(registry.getStatus())) {
+            return false;
+        }
+        return dorisClient.tableExistsStrict(registry.getDorisTable());
+    }
+
+    private static String directDatabase(DataSourceEntity ds) {
+        String db = ds.getDefaultDb();
+        return db == null || db.trim().isEmpty() ? null : db.trim();
+    }
+
+    private static BizException upstreamNotMaterialized(DagNode node, DagNode upstream) {
+        String label = upstream.label() == null || upstream.label().trim().isEmpty()
+                ? upstream.id() : upstream.label().trim();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("nodeId", node.id());
+        data.put("upstreamNodeId", upstream.id());
+        data.put("reason", "UPSTREAM_NOT_MATERIALIZED");
+        return new BizException(ErrorCode.PARAM_ERROR,
+                "上游节点「" + label + "」尚未执行或结果已失效，请先执行上游节点", data);
     }
 
     private Long submit(FlowEntity flow, JsonNode dagJson, Dag dag,
@@ -433,10 +507,13 @@ public class FlowRunService {
         if (dataSourceService.isSameDorisCluster(ds)) {
             String reference = directReference(ds, tableName);
             nr.setTargetTable(reference);
-            nr.setRowCount(0L);
+            // 直查表统计真实行数；无法统计时返回 null，前端不显示（0 会被误读为空表）。
+            Long rows = directSourceRows(ds, tableName);
+            nr.setRowCount(rows);
             nr.setSqlText("同一 Doris 集群，直接查询 " + reference + "，无需同步");
             writeLog(run.getId(), node.id(), "INFO",
-                    "当前表已存在于 Doris 计算引擎，无需重新同步：" + reference);
+                    "当前表已存在于 Doris 计算引擎，无需重新同步：" + reference
+                            + (rows == null ? "" : "，共 " + rows + " 行"));
             return;
         }
         String password = aesGcmCipher.decrypt(ds.getPasswordEnc());
@@ -456,6 +533,12 @@ public class FlowRunService {
         }
         writeLog(run.getId(), node.id(), "INFO",
                 "源表同步完成，源行数 " + result.getSourceRows() + "，导入行数 " + result.getLoadedRows());
+    }
+
+    /** 同一 Doris 集群直查源表的数据条数；统计失败返回 null，不用 0 冒充。 */
+    private Long directSourceRows(DataSourceEntity ds, String tableName) {
+        String db = directDatabase(ds);
+        return dorisClient.countRowsIn(db == null ? dorisClient.schema() : db, tableName.trim());
     }
 
     private void runMaterialize(FlowRunEntity run, JsonNode dagJson, DagNode node, NodeRunEntity nr) {
